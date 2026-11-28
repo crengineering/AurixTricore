@@ -179,6 +179,9 @@ wrong. See `docs/FUSION.md` §8 for the case where this bit.
 | `Xcp_Esc` | `0x70030700` | RAM only | `Measurements.h` |
 | `SharedRam` (LMU, non-XCP) | `0xB00F0000` | LMU, non-cached alias | `SharedRam.c`/`.h` |
 
+`Xcp_FusionCal` is 116 bytes (0x74) of its 256-byte slot; `FusionCal.h` asserts
+that it fits and `Xcp.c` bounds the write whitelist on `sizeof(Xcp_FusionCal)`.
+
 Blocks are 256 bytes apart. `Xcp_Data` is **full** — its last field ends within
 8 bytes of the 256-byte boundary, so the next appended measurement collides
 with `Xcp_Cal`.

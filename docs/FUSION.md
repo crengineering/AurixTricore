@@ -421,6 +421,40 @@ needs an accepted GNSS position fix.
 `verticalOk`; the 1 s hysteresis applies afterwards. A `Fusion_update` that is
 not called at all cannot be seen from inside the filter.
 
+**Stage 2: the barometer is noisy while the rotors spin, and GNSS altitude is
+slew-limited.** Measured 2026-11-28 (`aurix_log_20261128_*`):
+
+| situation | barometer offset | barometer sd |
+|---|---|---|
+| rotors on the ground | +1.5 .. +2.0 m | 0.64 .. 0.73 m |
+| airborne | 0.3 .. 1.1 m | 0.40 .. 0.70 m |
+| rig in free air | — | 0.05 m |
+| motors off | — | 0.02 m |
+
+The filter's `FusSigmaBaro` = 0.0197 m is the *motors-off* number; with the
+rotors spinning it overstates the barometer 30-fold, so every rotor-wash sample
+becomes velocity noise. Replaying the hover data with sigma 0.6 while spinning
+cut the velD sd from 0.37-0.56 to 0.11-0.28 m/s, and the gate (2 m floor) then
+gives 0-11 rejects per flight and no re-acquisition. Hence: R uses
+`FusSigmaBaroSpin` (0.6 m) instead of `FusSigmaBaro` while the rotors are on.
+`NavTask_rotorsOn` decides: any motor above `FusRotorOnRpm` (2000 rpm) →
+on; off only after every motor has been at or below it for 3 s
+(`NAVTASK_ROTOR_OFF_HOLD_S`), because the wash outlasts the rpm. It reads
+`g_dshot_bidir_rpm.rpm[]` (single-writer words, a max-versus-threshold decision
+needs no gen check) and passes the flag to `Fusion_update(.., rotorsOn)`.
+Gate, floor, reject run and the settling phase are unchanged.
+The GNSS-altitude update (SWE1-FW-010) may move the position by at most
+`FusGnssAltSlew` (0.001 m/s) × time since the previous fix (`maxStep`, [m]): the
+whole gain is scaled by `min(1, maxStep / |K0·y|)` (0 when the slew is 0 = update
+off) and the covariance uses the Joseph form with the scaled gain. The barometer
+carries the short term; GNSS only pins the slow drift. The clamp never touches
+the barometer reject run. NOT in this change: on-ground interlock,
+barometer-rate observation.
+Host evidence (`test/test_fusion_liftoff.c`, 8 seeds, the architect's scenario):
+hover std velD 0.021-0.035 m/s, std posD 0.045-0.077 m, lift-off max |velD|
+0.80-0.92 m/s, ground std velD 0.085-0.104 m/s; the bounds that differ from the
+architect's model are stated in the test.
+
 **Partial covariance reset.** Re-acquisition that resets only the diagonal
 leaves the off-diagonals holding whatever they diverged to, and the next predict
 mixes them straight back in. If you throw the covariance away, throw all of it.
@@ -1056,6 +1090,12 @@ too large.
 on-board down bias before take-off was −0.14 m/s². They live in the two former
 `reserved[]` slots (0x38, 0x3C) of `Xcp_FusionCal`; compiled defaults
 `FCAL_VEL_D_MAX` / `FCAL_ACC_BIAS_D_MAX` in `FusionCal.h`.
+
+**`sigmaBaroSpin` (`FusSigmaBaroSpin`, 0.6 m, 0x68), `gnssAltSlewMps`
+(`FusGnssAltSlew`, 0.001 m/s, 0x6C; 0 = GNSS-altitude update off) and
+`rotorOnRpm` (`FusRotorOnRpm`, 2000 rpm, 0x70)** were appended at the end of
+`Xcp_FusionCal` in fw 1.19.40 (struct 0x74 bytes in its 256-byte slot; nothing
+before them moved). Bad values (0, negative, NaN, infinity) use the defaults.
 
 **`gnssPosRScale` defaults to 8.0**, not 1.0 — see §7. It is a stopgap with an
 honest justification, not a derived constant: the correct fix is a GNSS
