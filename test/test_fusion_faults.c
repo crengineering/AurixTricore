@@ -394,6 +394,98 @@ void test_c_horizontal_nan_is_detected(void)
     TEST_ASSERT_TRUE(isfinite(f.posN) != 0);
 }
 
+/* Step 3: Joseph form on the vertical channel.
+ *
+ * What a host test CAN pin down: the port is the same update as the shortcut
+ * (equivalence on a settled filter), the result is exactly symmetric, and P
+ * stays positive definite for the barometer noise levels the board has. What it
+ * cannot: separate Joseph from the shortcut by definiteness at extreme
+ * conditioning. With a 1e-4 m barometer the settled P holds pos and baro-bias
+ * correlated to -1 + 1e-9, which float32 elements (6e-8 relative) cannot
+ * represent whatever the update formula -- measured: 127 of 60000 ticks not
+ * positive definite with the shortcut, 109 with Joseph. So that regime is not
+ * asserted; it is a property of float32, not of the update. */
+
+void test_k_joseph_is_selected_for_the_vertical_channel_only(void)
+{
+    TEST_ASSERT_TRUE(s_chD.joseph != FALSE);
+    TEST_ASSERT_TRUE(s_chN.joseph == FALSE);
+    TEST_ASSERT_TRUE(s_chE.joseph == FALSE);
+}
+
+void test_k_joseph_matches_the_shortcut_and_is_symmetric(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+    static const float32 h[FS_N] = { 1.0f, 0.0f, 0.0f, 1.0f };
+    Fusion_Chan a;
+    Fusion_Chan b;
+    float32 ya = 0.0f;
+    float32 yb = 0.0f;
+    float32 worst = 0.0f;
+    uint8 i;
+    uint8 j;
+    char msg[160];
+
+    settle(&f, &sc);
+    a = s_chD;
+    b = s_chD;
+    a.joseph = TRUE;
+    b.joseph = FALSE;
+
+    TEST_ASSERT_EQUAL_UINT8(FUSION_UPD_ACCEPTED, fusion_chanUpdate(&a, h, 0.03f, 4.0e-4f, 25.0f, 4.0f, &ya));
+    TEST_ASSERT_EQUAL_UINT8(FUSION_UPD_ACCEPTED, fusion_chanUpdate(&b, h, 0.03f, 4.0e-4f, 25.0f, 4.0f, &yb));
+    TEST_ASSERT_EQUAL_FLOAT(ya, yb);
+
+    for (i = 0u; i < FS_N; i++)
+    {
+        TEST_ASSERT_EQUAL_FLOAT(a.x[i], b.x[i]);
+        for (j = 0u; j < FS_N; j++)
+        {
+            const float32 scale = sqrtf(s_chD.p[i][i] * s_chD.p[j][j]);
+            const float32 d = fabsf(a.p[i][j] - b.p[i][j]) / scale;
+
+            TEST_ASSERT_TRUE_MESSAGE(a.p[i][j] == a.p[j][i], "Joseph result not exactly symmetric");
+            if (d > worst)
+            {
+                worst = d;
+            }
+        }
+    }
+    (void)snprintf(msg, sizeof msg, "Joseph vs shortcut differ by %g of sqrt(Pii Pjj)", (double)worst);
+    TEST_ASSERT_TRUE_MESSAGE(worst < 1.0e-3f, msg);
+}
+
+void test_k_p_stays_positive_definite_for_realistic_barometer_noise(void)
+{
+    const float32 sig[] = { 1.0e-1f, 1.0e-2f, 2.0e-3f };
+    uint8 i;
+    char msg[160];
+
+    for (i = 0u; i < 3u; i++)
+    {
+        FusionValues f; memset(&f, 0, sizeof f);
+        Scene sc = QUIET;
+        uint32 notPd = 0u;
+        uint32 t;
+
+        setUp();
+        sc.baroSigma = sig[i];
+        g_fusionCal.sigmaBaro = sig[i];
+        for (t = 0u; t < (60u * TICKS_PER_S); t++)
+        {
+            simTick(&f, &sc);
+            if (chDPositiveDefinite() == 0)
+            {
+                notPd++;
+            }
+        }
+        (void)snprintf(msg, sizeof msg, "sigmaBaro=%g: P not positive definite on %u of 60000 ticks",
+                       (double)sig[i], (unsigned)notPd);
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, notPd, msg);
+    }
+}
+
 /* ==========================================================================
  * (d) flight-2 signature, synthetic
  * ======================================================================== */
@@ -662,6 +754,9 @@ int main(void)
     RUN_TEST(test_c_nan_state_is_detected);
     RUN_TEST(test_c_nan_update_fault_is_counted);
     RUN_TEST(test_c_horizontal_nan_is_detected);
+    RUN_TEST(test_k_joseph_is_selected_for_the_vertical_channel_only);
+    RUN_TEST(test_k_joseph_matches_the_shortcut_and_is_symmetric);
+    RUN_TEST(test_k_p_stays_positive_definite_for_realistic_barometer_noise);
     RUN_TEST(test_f_quiet_stationary_unchanged);
     RUN_TEST(test_f_one_metre_per_second_climb_unchanged);
     return UNITY_END();

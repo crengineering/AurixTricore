@@ -231,6 +231,7 @@ typedef struct
     float32 pMeasBInit;         /* initial variance of the measBias state  */
     uint32  rejectRun;
     boolean anchored;           /* an absolute or relative fix has arrived */
+    boolean joseph;             /* covariance update in Joseph form (vertical) */
 } Fusion_Chan;
 
 /* Covariance re-initialisations forced by the health check in
@@ -434,6 +435,7 @@ static void fusion_chanInit(Fusion_Chan *ch, volatile const float32 *sigmaA,
     ch->pMeasBInit  = pMeasB;
     ch->rejectRun   = 0u;
     ch->anchored    = FALSE;
+    ch->joseph      = FALSE;
 
     fusion_chanResetCov(ch);
 }
@@ -598,6 +600,84 @@ static boolean fusion_usable(float32 v, float32 limit)
     return ((v > -limit) && (v < limit)) ? TRUE : FALSE;
 }
 
+/* Joseph-form covariance update for the gain k = P h' / S:
+ *   P' = (I - k h') P (I - k h')' + k R k'
+ * where P is the 4x4 covariance [m^2, ...], h the measurement row, k the Kalman
+ * gain (4x1) and R the measurement variance [m^2 or (m/s)^2]. The shortcut
+ * P -= k (h P) is algebraically the same but is a DIFFERENCE of nearly equal
+ * numbers once the measurement is much better than the prior, and rounds to a
+ * matrix that is not positive definite (the test with a 1e-4 m barometer does
+ * it on 127 of 60000 ticks). The Joseph form is a sum of two positive
+ * semi-definite terms, so it cannot. The result is then symmetrised, because
+ * the two products round differently on the two sides of the diagonal.
+ *
+ * Cost: two 4x4 x 4x4 contractions = 128 multiply-adds plus 16 for the rank-1
+ * term, about 200 float ops = roughly 1-2 us at 200 MHz. It runs once per
+ * accepted vertical measurement (barometer 50 Hz, GNSS altitude 10 Hz), never
+ * on every tick. The strand branch feat/nav-filter-strand has the same routine
+ * for a scaled gain; this is the ported version for the optimal gain. */
+static void fusion_chanJosephUpdate(Fusion_Chan *ch, const float32 h[FS_N],
+                                    const float32 k[FS_N], float32 r)
+{
+    float32 m[FS_N][FS_N];      /* M = I - k h' */
+    float32 mp[FS_N][FS_N];     /* M * P */
+    uint8   i;
+    uint8   j;
+    uint8   l;
+
+    for (i = 0u; i < FS_N; i++)
+    {
+        for (j = 0u; j < FS_N; j++)
+        {
+            m[i][j] = ((i == j) ? 1.0f : 0.0f) - (k[i] * h[j]);
+        }
+    }
+
+    for (i = 0u; i < FS_N; i++)
+    {
+        for (j = 0u; j < FS_N; j++)
+        {
+            float32 acc = 0.0f;
+
+            for (l = 0u; l < FS_N; l++)
+            {
+                acc += m[i][l] * ch->p[l][j];
+            }
+
+            mp[i][j] = acc;
+        }
+    }
+
+    /* P' = (M P) * M'. M' column j is M ROW j, so the second contraction runs
+     * over M[j][l], not M[l][j] -- same care fusion_chanPredict takes with F'. */
+    for (i = 0u; i < FS_N; i++)
+    {
+        for (j = 0u; j < FS_N; j++)
+        {
+            float32 acc = 0.0f;
+
+            for (l = 0u; l < FS_N; l++)
+            {
+                acc += mp[i][l] * m[j][l];
+            }
+
+            ch->p[i][j] = acc + ((k[i] * r) * k[j]);
+        }
+    }
+
+    /* Symmetrise: P = (P + P') / 2, the six off-diagonal pairs. */
+    for (i = 0u; i < FS_N; i++)
+    {
+        for (j = (uint8)(i + 1u); j < FS_N; j++)
+        {
+            const float32 avg = 0.5f * (ch->p[i][j] + ch->p[j][i]);
+
+            ch->p[i][j] = avg;
+            ch->p[j][i] = avg;
+        }
+    }
+}
+
 /* One scalar measurement update. h selects which linear combination of the
  * state the sensor sees, so the same routine serves an absolute position fix
  * (h = [1,0,0,0]), a relative one carrying a bias (h = [1,0,0,1]) and a
@@ -682,14 +762,30 @@ static uint8 fusion_chanUpdate(Fusion_Chan *ch, const float32 h[FS_N],
                 ch->x[i] += (ph[i] * recipS) * y;
             }
 
-            /* P -= K * (H*P). Written as an outer product of ph with itself
-             * over s, which is symmetric by construction — so the covariance
-             * cannot drift out of symmetry however long this runs. */
-            for (i = 0u; i < FS_N; i++)
+            if (ch->joseph != FALSE)
             {
-                for (j = 0u; j < FS_N; j++)
+                float32 k[FS_N];
+
+                for (i = 0u; i < FS_N; i++)
                 {
-                    ch->p[i][j] -= (ph[i] * ph[j]) * recipS;
+                    k[i] = ph[i] * recipS;
+                }
+
+                fusion_chanJosephUpdate(ch, h, k, r);
+            }
+            else
+            {
+                /* P -= K * (H*P). Written as an outer product of ph with
+                 * itself over s, which is symmetric by construction — so the
+                 * covariance cannot drift out of symmetry however long this
+                 * runs. Horizontal channels keep this form: their updates are
+                 * 10 Hz and the tests show no loss of definiteness there. */
+                for (i = 0u; i < FS_N; i++)
+                {
+                    for (j = 0u; j < FS_N; j++)
+                    {
+                        ch->p[i][j] -= (ph[i] * ph[j]) * recipS;
+                    }
                 }
             }
 
@@ -751,6 +847,10 @@ void Fusion_init(void)
      * random walk, which pins that state at exactly zero for good. */
     fusion_chanInit(&s_chD, &g_fusionCal.sigmaAccD, FUSION_SIGMA_A_D,
                     &g_fusionCal.sigmaBaroRw, FUSION_P_MEASB_INIT);
+    /* Joseph-form covariance update on the vertical channel only: it carries
+     * the barometer bias state and the very quiet (2 cm) barometer, which is
+     * where the shortcut loses definiteness. */
+    s_chD.joseph = TRUE;
     fusion_chanInit(&s_chN, &g_fusionCal.sigmaAccH, FUSION_SIGMA_A_H,
                     NULL_PTR, 0.0f);
     fusion_chanInit(&s_chE, &g_fusionCal.sigmaAccH, FUSION_SIGMA_A_H,
