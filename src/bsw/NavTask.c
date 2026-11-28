@@ -12,6 +12,7 @@
 #include "ImuInt.h"
 #include "ImuEdge.h"
 #include "ImuFilter.h"
+#include "DshotLatch.h"
 
 /* Below NAVTASK_DT_MIN_S the tick fired twice inside one STM period (nothing
  * to integrate), above NAVTASK_DT_MAX_S the previous tick was so late that
@@ -104,6 +105,50 @@
  * never becomes TRUE. Same bug class as the GNSS input check fixed in
  * fusion.c (MISRA 10.3 commit) and the plausibility bands in Bmp581/Mmc5983/
  * Icm42688 -- NaN is a real value here, not an edge case. */
+/* Rotor state for the barometer noise. CPU1 only, written and read here. */
+static NavTask_RotorState s_rotor;
+
+boolean NavTask_rotorsOn(const uint32 rpm[4], float32 onRpm, float32 dtS, NavTask_RotorState *st)
+{
+    const float32 thr = FusionCal_positive(onRpm, 0.0f, FCAL_ROTOR_ON_RPM);
+    uint32 maxRpm = 0u;
+    uint8  i;
+
+    for (i = 0u; i < 4u; i++)
+    {
+        if (rpm[i] > maxRpm)
+        {
+            maxRpm = rpm[i];
+        }
+    }
+
+    if ((float32)maxRpm > thr)
+    {
+        st->on        = TRUE;
+        st->offTimerS = 0.0f;
+    }
+    else if (st->on != FALSE)
+    {
+        /* dtS is 0 on an invalid tick; a negative or NaN one must not run the
+         * hold either: only a positive finite step counts. */
+        if (dtS > 0.0f)
+        {
+            st->offTimerS += dtS;
+        }
+        if (st->offTimerS >= NAVTASK_ROTOR_OFF_HOLD_S)
+        {
+            st->on        = FALSE;
+            st->offTimerS = 0.0f;
+        }
+    }
+    else
+    {
+        /* off and staying off */
+    }
+
+    return st->on;
+}
+
 static boolean navTask_dtValid(float32 dtS)
 {
     boolean valid = FALSE;
@@ -237,6 +282,8 @@ void NavTask_init(void)
     Ahrs_init();              /* start the gyro-bias calibration; hold still  */
     Fusion_init();            /* zero every channel state and covariance      */
     s_imuLivenessAccum = 0.0f;
+    s_rotor.offTimerS  = 0.0f;
+    s_rotor.on         = FALSE;
 
     /* SYS1-001 task 0 instrumentation -- see NavTask.h. */
     g_dbgNavInvalidTicks    = 0u;
@@ -550,7 +597,26 @@ void NavTask_step(void)
              * meaningless and integrating it would put a real offset into
              * the velocity before the barometer ever sees it. */
             fusionInputOk = NavTask_inputValid(elapsedTime, present, ahrs.state);
-            Fusion_update(&fusion, ahrs.accNed, elapsedTime, fusionInputOk, FALSE);
+            /* Rotors spinning? max of four single-writer words (CPU0, Dshot_task)
+             * against a threshold: each word is one aligned 32-bit store
+             * (SharedRam.h rule 3 needs no gen protection for a single field),
+             * and a decision on the maximum tolerates a mix of two publishes --
+             * so no gen check, unlike ImuFilter's per-sample use. Cost per
+             * tick: 4 volatile loads, a max and a timer add (a few tens of
+             * cycles), one branch per barometer sample in the filter. */
+            {
+                uint32 rpm[4];
+                uint8  m;
+
+                for (m = 0u; m < 4u; m++)
+                {
+                    rpm[m] = g_dshot_bidir_rpm.rpm[m];
+                }
+                (void)NavTask_rotorsOn(rpm, g_fusionCal.rotorOnRpm,
+                                       (navTask_dtValid(elapsedTime) != FALSE) ? elapsedTime : 0.0f,
+                                       &s_rotor);
+            }
+            Fusion_update(&fusion, ahrs.accNed, elapsedTime, fusionInputOk, s_rotor.on);
 
             /* Raw sample + an accumulated liveness sum ride along in the SAME
              * publish as the fusion output (T12 blocker,

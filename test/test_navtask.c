@@ -668,9 +668,100 @@ void test_navtask_step_measures_its_own_duration(void)
     FakeStm_setAutoAdvance(0u);   /* leave the fake clock as every other test expects it */
 }
 
+/* C9, stage 2: NavTask_rotorsOn -- rotors "on" above onRpm on ANY motor, "off"
+ * only after every motor has been at or below it for NAVTASK_ROTOR_OFF_HOLD_S. */
+static boolean rotorsRun(NavTask_RotorState *st, const uint32 rpm[4], float32 onRpm, float32 seconds)
+{
+    boolean on = FALSE;
+    uint32 n = (uint32)(seconds * 1000.0f);
+    uint32 i;
+
+    for (i = 0u; i < n; i++)
+    {
+        on = NavTask_rotorsOn(rpm, onRpm, 0.001f, st);
+    }
+    return on;
+}
+
+void test_rotors_on_any_motor_above_the_threshold(void)
+{
+    uint8 m;
+
+    for (m = 0u; m < 4u; m++)
+    {
+        NavTask_RotorState st = { 0.0f, FALSE };
+        uint32 rpm[4] = { 0u, 0u, 0u, 0u };
+
+        rpm[m] = 2001u;
+        TEST_ASSERT_TRUE(NavTask_rotorsOn(rpm, 2000.0f, 0.001f, &st) != FALSE);
+        rpm[m] = 2000u;                                   /* at the threshold is not above */
+        {
+            NavTask_RotorState st2 = { 0.0f, FALSE };
+            TEST_ASSERT_TRUE(NavTask_rotorsOn(rpm, 2000.0f, 0.001f, &st2) == FALSE);
+        }
+    }
+}
+
+void test_rotors_hold_true_for_3s_after_the_rpm_drops(void)
+{
+    NavTask_RotorState st = { 0.0f, FALSE };
+    const uint32 up[4]   = { 0u, 5000u, 0u, 0u };
+    const uint32 zero[4] = { 0u, 0u, 0u, 0u };
+
+    TEST_ASSERT_TRUE(rotorsRun(&st, up, 2000.0f, 0.1f) != FALSE);
+    TEST_ASSERT_TRUE_MESSAGE(rotorsRun(&st, zero, 2000.0f, 2.9f) != FALSE, "dropped before 3 s");
+    TEST_ASSERT_TRUE_MESSAGE(rotorsRun(&st, zero, 2000.0f, 0.2f) == FALSE, "still on after 3.1 s");
+}
+
+void test_rotors_hold_restarts_when_the_rpm_comes_back(void)
+{
+    NavTask_RotorState st = { 0.0f, FALSE };
+    const uint32 up[4]   = { 3000u, 0u, 0u, 0u };
+    const uint32 zero[4] = { 0u, 0u, 0u, 0u };
+
+    (void)rotorsRun(&st, up, 2000.0f, 0.1f);
+    (void)rotorsRun(&st, zero, 2000.0f, 2.5f);
+    TEST_ASSERT_TRUE(rotorsRun(&st, up, 2000.0f, 0.01f) != FALSE);      /* back above: restart */
+    TEST_ASSERT_TRUE_MESSAGE(rotorsRun(&st, zero, 2000.0f, 2.5f) != FALSE, "hold did not restart");
+    TEST_ASSERT_TRUE(rotorsRun(&st, zero, 2000.0f, 0.6f) == FALSE);
+}
+
+void test_rotors_bad_threshold_uses_2000(void)
+{
+    const float32 bad[] = { 0.0f, -5.0f, NAN, INFINITY };
+    uint8 i;
+
+    for (i = 0u; i < 4u; i++)
+    {
+        NavTask_RotorState st = { 0.0f, FALSE };
+        const uint32 r1[4] = { 1999u, 0u, 0u, 0u };
+        const uint32 r2[4] = { 2001u, 0u, 0u, 0u };
+
+        TEST_ASSERT_TRUE_MESSAGE(NavTask_rotorsOn(r1, bad[i], 0.001f, &st) == FALSE, "1999 rpm counted as on");
+        TEST_ASSERT_TRUE_MESSAGE(NavTask_rotorsOn(r2, bad[i], 0.001f, &st) != FALSE, "2001 rpm not counted as on");
+    }
+}
+
+void test_rotors_zero_dt_does_not_run_the_hold(void)
+{
+    NavTask_RotorState st = { 0.0f, FALSE };
+    const uint32 up[4]   = { 3000u, 0u, 0u, 0u };
+    const uint32 zero[4] = { 0u, 0u, 0u, 0u };
+    uint32 i;
+
+    (void)NavTask_rotorsOn(up, 2000.0f, 0.001f, &st);
+    for (i = 0u; i < 100000u; i++) { (void)NavTask_rotorsOn(zero, 2000.0f, 0.0f, &st); }
+    TEST_ASSERT_TRUE(NavTask_rotorsOn(zero, 2000.0f, 0.0f, &st) != FALSE);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_rotors_on_any_motor_above_the_threshold);
+    RUN_TEST(test_rotors_hold_true_for_3s_after_the_rpm_drops);
+    RUN_TEST(test_rotors_hold_restarts_when_the_rpm_comes_back);
+    RUN_TEST(test_rotors_bad_threshold_uses_2000);
+    RUN_TEST(test_rotors_zero_dt_does_not_run_the_hold);
     RUN_TEST(test_dt_window_accepts_typical_50hz_period);
     RUN_TEST(test_dt_window_rejects_below_minimum);
     RUN_TEST(test_dt_window_accepts_at_minimum_boundary);
