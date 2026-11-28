@@ -14,7 +14,7 @@
 
 void xcpInit(void);
 
-/* Transmit pending DAQ lists; call from the 100 ms task (event channel 0). */
+/* Transmit pending DAQ lists; call from the 10 ms task (event channel 0). */
 void xcpDaqCycle(void);
 /* TRUE while a well-formed XCP command arrived within the last XCP_LINK_TIMEOUT_MS
  * (500 ms): the master polls continuously, so this is "the operator's link is up".

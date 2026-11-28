@@ -539,7 +539,7 @@ static void xcpRecv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
 }
 
 /* Transmit all configured ODTs of the (single) DAQ list. Called from the
- * 100 ms task on CPU0 — the same context that runs the lwIP poll loop, so
+ * 10 ms task on CPU0 (Task_XcpDaq) — the same context that runs the lwIP poll loop, so
  * calling into lwIP/udp_sendto here is safe (NO_SYS=1, single core). */
 void xcpDaqCycle(void)
 {

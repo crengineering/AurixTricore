@@ -1,7 +1,7 @@
 /**********************************************************************************************************************
  * \file Housekeeping.h
- * \brief 100 Hz off-chain bookkeeping: measurements, diagnostics, GPIO,
- *        system load. Registered on CPU0.
+ * \brief Off-chain bookkeeping: measurement publish (10 ms), diagnostics,
+ *        GPIO, system load (100 ms). Registered on CPU0.
  *
  * Everything here is allowed to be a cycle late without a flight
  * consequence — the opposite of NavTask. Split out of Cpu0_Main.c's
@@ -19,10 +19,15 @@
  *  where that snapshot lives. */
 void Housekeeping_init(void);
 
-/** NavState_get() + measurementsSetFusion() (T11 -- this task is now
- *  NavState's one reader) + measurementsUpdate() + diagnosticsUpdate()
- *  (+ the diagnostics GPIO) + gpio_calApply() + measurementsSetSystemLoad().
- *  100 ms (10 Hz). */
+/** NavState_get() + measurementsSetImu() + measurementsSetFusion(): this task
+ *  is NavState's one reader. 10 ms (100 Hz), registered before Task_XcpDaq so
+ *  every DAQ cycle carries a fresh estimate. */
+void Housekeeping_10ms(void);
+
+/** IMU diagnostics on the snapshot Housekeeping_10ms fetched last +
+ *  measurementsUpdate() + diagnosticsUpdate() (+ the diagnostics GPIO) +
+ *  gpio_calApply() + measurementsSetSystemLoad(). 100 ms (10 Hz). Register
+ *  it after Housekeeping_10ms. */
 void Housekeeping_100ms(void);
 
 #endif /* HOUSEKEEPING_H */
