@@ -178,6 +178,12 @@ void test_process_noise_zero_is_exact_free_integration(void)
     const float aD = 0.7f;
     const float32 acc[3] = { 0.0f, 0.0f, aD };
 
+    /* This test checks the free model, which reaches 7 m/s. The vertical-speed
+     * plausibility limit (calibration velDMax, default 5 m/s) would re-acquire
+     * the state at that point -- correct in flight, not what is under test
+     * here -- so it is moved out of the way. Expectation unchanged. */
+    g_fusionCal.velDMax = 100.0f;
+
     const int n = 2000;                     /* 10 s at 200 Hz */
     int i;
     for (i = 0; i < n; ++i) { Fusion_update(&f, acc, DT, TRUE); }

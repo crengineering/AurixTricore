@@ -212,6 +212,25 @@
  * 1e30 catches NaN, both infinities and any element on its way there. */
 #define FUSION_FINITE_LIM       (1.0e30f)
 
+/* Reasons the vertical channel is not usable -- the bits of
+ * FusionValues.vertFault (NavVertFault), documented in docs/FUSION.md. */
+#define FUSION_VF_NOT_ANCHORED  (0x01u)     /* no barometer / GNSS fix yet          */
+#define FUSION_VF_COV           (0x02u)     /* covariance not finite or indefinite  */
+#define FUSION_VF_POS_VAR       (0x04u)     /* p00 above the gate floor squared     */
+#define FUSION_VF_BARO_RUN      (0x08u)     /* barometer reject run                 */
+#define FUSION_VF_VEL           (0x10u)     /* |velD| above FusionCal velDMax       */
+#define FUSION_VF_ACC_BIAS      (0x20u)     /* |accBiasD| above FusionCal accBiasDMax */
+
+/* A barometer reject run of this many samples (0.2 s at 50 Hz) already drops
+ * verticalOk -- well before the FUSION_REJECT_MAX re-acquisition (0.5 s), so a
+ * consumer is warned while the filter is still defending a state the barometer
+ * disagrees with. */
+#define FUSION_VERT_RUN_FLAG    (10u)
+
+/* verticalOk returns to 1 only after this long without ANY reason [s], so a
+ * consumer never sees it flap at the 50 Hz of the barometer. */
+#define FUSION_VERT_HOLD_S      (1.0f)
+
 /* State indices, shared by all three channels. */
 #define FS_POS      (0u)
 #define FS_VEL      (1u)
@@ -245,6 +264,15 @@ typedef struct
  * fusion_chanPredict. Published: a non-zero value means the filter hit a
  * numerical problem, which is something to investigate rather than tune. */
 static uint32 s_covResets;
+
+/* Vertical status (fusion_vertStatus). s_vertEvents collects the reasons raised
+ * by an EVENT during this tick -- a re-acquisition wipes its own cause (the
+ * covariance is fresh again, the reject run is back to 0), so a state check
+ * alone would never see it. s_vertReasons is the OR of every reason seen since
+ * the current fault episode began; s_vertCleanS is the time since the last one. */
+static uint8   s_vertEvents;
+static uint8   s_vertReasons;
+static float32 s_vertCleanS;
 
 static Fusion_Chan s_chD;       /* down  */
 static Fusion_Chan s_chN;       /* north */
@@ -921,6 +949,9 @@ void Fusion_init(void)
     s_lastITow        = 0u;
     s_haveITow        = FALSE;
     s_covResets       = 0u;
+    s_vertEvents      = 0u;
+    s_vertReasons     = FUSION_VF_NOT_ANCHORED;
+    s_vertCleanS      = 0.0f;
 
     s_navState.a_D          = 0.0f;
     s_navState.a_d          = 0.0f;
@@ -956,7 +987,7 @@ void Fusion_init(void)
     s_navState.verticalOk   = 0u;
     s_navState.horizontalOk = 0u;
     s_navState.originSet    = 0u;
-    s_navState.vertFault    = 0u;
+    s_navState.vertFault    = FUSION_VF_NOT_ANCHORED;
 }
 
 /* Clamp an acceleration input to the physically possible. */
@@ -1051,6 +1082,7 @@ static void fusion_faultD(void)
 {
     fusion_chanReacquire(&s_chD, fusion_baroDown());
     s_covResets++;
+    s_vertEvents |= FUSION_VF_COV;
 }
 
 /* Metres north/east of the tangent-plane origin for the last consumed fix, or
@@ -1150,6 +1182,7 @@ static void fusion_correctBaro(void)
              * recover on its own. */
             fusion_chanReacquire(&s_chD, z);
             s_navState.resets++;
+            s_vertEvents |= FUSION_VF_BARO_RUN;
         }
         else
         {
@@ -1337,6 +1370,87 @@ static void fusion_correctGnss(void)
     s_navState.horizontalOk = (s_chN.anchored != FALSE) ? 1u : 0u;
 }
 
+/* Decide whether the vertical estimate is usable and publish WHY not.
+ *
+ * Reasons (bit = FUSION_VF_*), all evaluated on this tick's final state:
+ *   not anchored; covariance not finite or indefinite (fusion_chanHealthy);
+ *   position variance p00 [m^2] above gateMinM^2 (the gate floor [m] squared,
+ *   cal value, the point where the gate could no longer tell a bad sample from
+ *   a good one); barometer reject run >= FUSION_VERT_RUN_FLAG samples;
+ *   |velD| [m/s] above velDMax; |accBiasD| [m/s^2] above accBiasDMax.
+ * A breach of velDMax additionally RE-ACQUIRES the vertical state (counted in
+ * resets): a velocity that cannot be real means the state is wrong, and the
+ * filter would otherwise integrate it into position at that speed for as long
+ * as it likes (flight 2: +57 m/s, +660 m). The re-acquisition removes the
+ * breach from the state, so it is also recorded as an event.
+ *
+ * Hysteresis: s_vertReasons accumulates every reason seen since the episode
+ * began, and verticalOk returns to 1 only when FUSION_VERT_HOLD_S seconds have
+ * passed without any reason (state or event); then the bits clear with it.
+ * So verticalOk == 0 always comes with a non-zero vertFault.
+ *
+ * Cost: three FusionCal reads, one fusion_chanHealthy (about 100 compares), a
+ * handful of compares -- under 1 us per tick at 200 MHz. */
+static void fusion_vertStatus(float32 dt)
+{
+    const float32 gm      = FusionCal_positive(g_fusionCal.gateMinM, 0.0f,
+                                               FUSION_GATE_MIN_M);
+    const float32 velMax  = FusionCal_positive(g_fusionCal.velDMax, 0.0f,
+                                               FCAL_VEL_D_MAX);
+    const float32 biasMax = FusionCal_positive(g_fusionCal.accBiasDMax, 0.0f,
+                                               FCAL_ACC_BIAS_D_MAX);
+    uint8 now = s_vertEvents;
+
+    s_vertEvents = 0u;
+
+    /* NaN-safe: "not inside the limit" is true for NaN. */
+    if (!(fabsf(s_chD.x[FS_VEL]) <= velMax))
+    {
+        fusion_chanReacquire(&s_chD, fusion_baroDown());
+        s_navState.resets++;
+        now |= FUSION_VF_VEL;
+    }
+
+    if (s_chD.anchored == FALSE)
+    {
+        now |= FUSION_VF_NOT_ANCHORED;
+    }
+    if (fusion_chanHealthy(&s_chD) == FALSE)
+    {
+        now |= FUSION_VF_COV;
+    }
+    if (!(s_chD.p[FS_POS][FS_POS] <= (gm * gm)))
+    {
+        now |= FUSION_VF_POS_VAR;
+    }
+    if (s_chD.rejectRun >= FUSION_VERT_RUN_FLAG)
+    {
+        now |= FUSION_VF_BARO_RUN;
+    }
+    if (!(fabsf(s_chD.x[FS_ACCB]) <= biasMax))
+    {
+        now |= FUSION_VF_ACC_BIAS;
+    }
+
+    if (now != 0u)
+    {
+        s_vertReasons |= now;
+        s_vertCleanS   = 0.0f;
+    }
+    else
+    {
+        s_vertCleanS += dt;
+
+        if (s_vertCleanS >= FUSION_VERT_HOLD_S)
+        {
+            s_vertReasons = 0u;
+        }
+    }
+
+    s_navState.verticalOk = (s_vertReasons == 0u) ? 1u : 0u;
+    s_navState.vertFault  = s_vertReasons;
+}
+
 void Fusion_update(FusionValues *fusion, const float32 accNed[3], float32 dt, boolean valid)
 {
     if ((valid != FALSE) && (dt > FUSION_DT_MIN) && (dt < FUSION_DT_MAX)
@@ -1408,6 +1522,8 @@ void Fusion_update(FusionValues *fusion, const float32 accNed[3], float32 dt, bo
                 /* no new fix this tick */
             }
         }
+
+        fusion_vertStatus(dt);
     }
     else
     {
@@ -1439,7 +1555,6 @@ void Fusion_update(FusionValues *fusion, const float32 accNed[3], float32 dt, bo
     s_navState.accBiasE = s_chE.x[FS_ACCB];
     s_navState.pNN      = s_chN.p[FS_POS][FS_POS];
 
-    s_navState.verticalOk = (s_chD.anchored != FALSE) ? 1u : 0u;
     s_navState.covResets  = s_covResets;
 
     *fusion = s_navState;
