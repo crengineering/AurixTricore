@@ -654,21 +654,21 @@
     },
     "ctrlOmKp": {
       "name": "CAL_ctrlOmKp_{i}",
-      "desc": "attitude loop P gain (index 0 roll, 1 pitch, 2 yaw); rig start value, yaw 0; a value outside the limits reads as 0",
+      "desc": "attitude loop P gain (index 0 roll, 1 pitch, 2 yaw); default is the flight set of 2026-11-28: 5 / 5 / 2 (yaw acts only with a heading in CAL_ctrlAttSp_2); attitude rig needs 8; a value outside the limits reads as 0",
       "unit": "1/s",
       "lo": "0",
       "hi": "20"
     },
     "ctrlTauKp": {
       "name": "CAL_ctrlTauKp_{i}",
-      "desc": "rate loop P gain (index 0 roll, 1 pitch, 2 yaw); rig start value, yaw 0; a value outside the limits reads as 0",
+      "desc": "rate loop P gain (index 0 roll, 1 pitch, 2 yaw); default is the flight set of 2026-11-28: 0.20 / 0.20 / 0.10; attitude rig needs 0.40; a value outside the limits (above 1) reads as 0",
       "unit": "Nm/(rad/s)",
       "lo": "0",
       "hi": "1"
     },
     "ctrlTauKi": {
       "name": "CAL_ctrlTauKi_{i}",
-      "desc": "rate loop I gain (index 0 roll, 1 pitch, 2 yaw); rig start value, yaw 0; a value outside the limits reads as 0",
+      "desc": "rate loop I gain (index 0 roll, 1 pitch, 2 yaw); default is the flight set of 2026-11-28: 0.15 / 0.15 / 0.05; a value outside the limits reads as 0",
       "unit": "Nm/rad",
       "lo": "0",
       "hi": "2"

@@ -54,22 +54,32 @@ static void diag_loadDefaults(void)
      * 4829A25237BFB7C8; raise over XCP for rig runs only, back to 1600 at every reset. */
     g_xcpCal.motorSpMax   = 1600u;
     g_xcpCal.motorSpMode  = 1u; /* default is setpoint mode */
-    /* Flight controller: boots in shadow. Gains are START values for the attitude rig,
-     * not tuned: half the rate gains of the Simulink-verified set (flight_ctrl_params.h),
-     * yaw off (the rig is 2-DoF, yaw locked). */
+    /* Flight controller: boots in shadow. Gains are the FLIGHT set found on the
+     * restrained flights of 2026-11-28 (fw 1.19.37, aircraft about 1,3 kg, runs 3 to 5:
+     * roll/pitch scatter 1 to 5 deg airborne, upsets of 23 to 28 deg recovered; evidence
+     * rows 2F5791032D07D774, 7C18B191FEAADEEC, DDCC8F52548AB0AD in QuadSE evidence/INDEX.md):
+     *   roll / pitch: ctrlOmKp 5 1/s, ctrlTauKp 0,20 Nm/(rad/s), ctrlTauKi 0,15 Nm/rad
+     *   yaw:          ctrlOmKp 2 1/s, ctrlTauKp 0,10 Nm/(rad/s), ctrlTauKi 0,05 Nm/rad
+     * The yaw integrator cancels a constant twisting torque of about 0,03 Nm seen in
+     * flight. The yaw attitude gain only acts once a heading is written to
+     * ctrlAttSpDeg[2]; with the hold marker below the yaw loop damps the rate only
+     * (heading hold itself has not flown yet).
+     * NOT for the attitude rig: there the centre of gravity sits above the pivot and
+     * this set barely holds it (rig set: 8 / 0,40 / 0,15, yaw as here). The
+     * Simulink-verified set stays in flight_ctrl_params.h as the model reference. */
     g_xcpCal.ctrlMode       = 0u;
     g_xcpCal.ctrlThrustN    = 0.0f;
     g_xcpCal.ctrlTiltMaxDeg = 30.0f;
     g_xcpCal.ctrlRpmMin     = 1300.0f;   /* table breakpoint, DShot 200 */
-    g_xcpCal.ctrlOmKp[0]    = 3.0f;
-    g_xcpCal.ctrlOmKp[1]    = 3.0f;
-    g_xcpCal.ctrlOmKp[2]    = 0.0f;
-    g_xcpCal.ctrlTauKp[0]   = 0.05f;
-    g_xcpCal.ctrlTauKp[1]   = 0.05f;
-    g_xcpCal.ctrlTauKp[2]   = 0.0f;
-    g_xcpCal.ctrlTauKi[0]   = 0.0625f;
-    g_xcpCal.ctrlTauKi[1]   = 0.0625f;
-    g_xcpCal.ctrlTauKi[2]   = 0.0f;
+    g_xcpCal.ctrlOmKp[0]    = 5.0f;
+    g_xcpCal.ctrlOmKp[1]    = 5.0f;
+    g_xcpCal.ctrlOmKp[2]    = 2.0f;
+    g_xcpCal.ctrlTauKp[0]   = 0.20f;
+    g_xcpCal.ctrlTauKp[1]   = 0.20f;
+    g_xcpCal.ctrlTauKp[2]   = 0.10f;
+    g_xcpCal.ctrlTauKi[0]   = 0.15f;
+    g_xcpCal.ctrlTauKi[1]   = 0.15f;
+    g_xcpCal.ctrlTauKi[2]   = 0.05f;
     g_xcpCal.ctrlAttSpDeg[0] = 0.0f;
     g_xcpCal.ctrlAttSpDeg[1] = 0.0f;
     g_xcpCal.ctrlAttSpDeg[2] = MOTOR_CTRL_YAW_HOLD;
