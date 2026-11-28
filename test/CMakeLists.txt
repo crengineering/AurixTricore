@@ -370,6 +370,24 @@ add_test(NAME fusion COMMAND test_fusion)
 set_tests_properties(fusion PROPERTIES TIMEOUT 600)
 
 #[[
+fusion: Fehlererkennung, Re-Akquise und Meldung des vertikalen Kanals
+(nav-vertical-faults). test_fusion_faults.c #includes fusion.c directly (white-box:
+it writes NaN into s_chD.p and reads the covariance back), so `estimator` cannot be
+linked -- it would define fusion.c twice. FusionCal.c and SharedRam.c are listed
+instead; the tasking shim is needed for fusion.c's Ifx__dsync().
+]]
+add_executable(test_fusion_faults
+    test_fusion_faults.c
+    ${BSW}/FusionCal.c
+    ${BSW}/SharedRam.c
+)
+target_compile_options(test_fusion_faults PRIVATE
+    -include ${CMAKE_CURRENT_SOURCE_DIR}/fakes/tasking_shim.h)
+target_link_libraries(test_fusion_faults PRIVATE unity test_common m)
+add_test(NAME fusion_faults COMMAND test_fusion_faults)
+set_tests_properties(fusion_faults PROPERTIES TIMEOUT 600)
+
+#[[
 Differenztest gegen eine unabhaengige Referenz (Spec 4).
 gen_fusion_trace schreibt eine CSV aus dem C-Filter; ref/compare_kf.py
 rechnet dieselbe Eingabefolge mit einem in Python neu aufgeschriebenen

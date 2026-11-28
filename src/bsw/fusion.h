@@ -112,7 +112,12 @@ typedef struct
     uint8   verticalOk;   /**< 1 once the barometer has anchored the channel  */
     uint8   horizontalOk; /**< 1 once the tangent-plane origin is set         */
     uint8   originSet;    /**< 1 once a usable fix defined the origin         */
-    uint8   reserved;
+    uint8   vertFault;    /**< WHY verticalOk is 0 (bit set = reason seen in the
+                           *   current fault episode, cleared when verticalOk
+                           *   returns to 1): 0 not anchored, 1 covariance not
+                           *   finite / indefinite, 2 position variance above the
+                           *   gate floor squared, 3 barometer reject run, 4 vertical
+                           *   speed implausible, 5 accelerometer bias implausible */
 } FusionValues;
 
 /** Reset every channel, the covariances, and both position references. */

@@ -83,8 +83,6 @@ volatile Xcp_FusionCal g_fusionCal;
 
 void FusionCal_init(void)
 {
-    uint8 i;
-
     g_fusionCal.twoKpAcc      = FCAL_TWO_KP_ACC;
     g_fusionCal.twoKpMag      = FCAL_TWO_KP_MAG;
     g_fusionCal.twoKi         = FCAL_TWO_KI;
@@ -103,10 +101,8 @@ void FusionCal_init(void)
 
     g_fusionCal.sigmaAccRw    = FCAL_SIGMA_ACC_RW;
 
-    for (i = 0u; i < 2u; i++)
-    {
-        g_fusionCal.reserved[i] = 0.0f;
-    }
+    g_fusionCal.velDMax       = FCAL_VEL_D_MAX;
+    g_fusionCal.accBiasDMax   = FCAL_ACC_BIAS_D_MAX;
 
     g_fusionCal.magOff[0]   = FCAL_MAG_OFF_X;
     g_fusionCal.magOff[1]   = FCAL_MAG_OFF_Y;

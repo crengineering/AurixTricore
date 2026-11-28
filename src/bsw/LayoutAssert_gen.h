@@ -189,7 +189,7 @@ typedef char layout_assert_Xcp_Fusion_gnssUpdates_offset[(offsetof(Xcp_Fusion, g
 typedef char layout_assert_Xcp_Fusion_verticalOk_offset[(offsetof(Xcp_Fusion, verticalOk) == 0xACu) ? 1 : -1];
 typedef char layout_assert_Xcp_Fusion_horizontalOk_offset[(offsetof(Xcp_Fusion, horizontalOk) == 0xADu) ? 1 : -1];
 typedef char layout_assert_Xcp_Fusion_originSet_offset[(offsetof(Xcp_Fusion, originSet) == 0xAEu) ? 1 : -1];
-typedef char layout_assert_Xcp_Fusion_reserved2_offset[(offsetof(Xcp_Fusion, reserved2) == 0xAFu) ? 1 : -1];
+typedef char layout_assert_Xcp_Fusion_vertFault_offset[(offsetof(Xcp_Fusion, vertFault) == 0xAFu) ? 1 : -1];
 typedef char layout_assert_Xcp_Fusion_covResets_offset[(offsetof(Xcp_Fusion, covResets) == 0xB0u) ? 1 : -1];
 typedef char layout_assert_Xcp_Fusion_gnssITow_offset[(offsetof(Xcp_Fusion, gnssITow) == 0xB4u) ? 1 : -1];
 typedef char layout_assert_Xcp_Fusion_gnssDupes_offset[(offsetof(Xcp_Fusion, gnssDupes) == 0xB8u) ? 1 : -1];
@@ -219,7 +219,8 @@ typedef char layout_assert_Xcp_FusionCal_gnssPosRScale_offset[(offsetof(Xcp_Fusi
 typedef char layout_assert_Xcp_FusionCal_gateSigmaSq_offset[(offsetof(Xcp_FusionCal, gateSigmaSq) == 0x2Cu) ? 1 : -1];
 typedef char layout_assert_Xcp_FusionCal_gateMinM_offset[(offsetof(Xcp_FusionCal, gateMinM) == 0x30u) ? 1 : -1];
 typedef char layout_assert_Xcp_FusionCal_sigmaAccRw_offset[(offsetof(Xcp_FusionCal, sigmaAccRw) == 0x34u) ? 1 : -1];
-typedef char layout_assert_Xcp_FusionCal_reserved_offset[(offsetof(Xcp_FusionCal, reserved) == 0x38u) ? 1 : -1];
+typedef char layout_assert_Xcp_FusionCal_velDMax_offset[(offsetof(Xcp_FusionCal, velDMax) == 0x38u) ? 1 : -1];
+typedef char layout_assert_Xcp_FusionCal_accBiasDMax_offset[(offsetof(Xcp_FusionCal, accBiasDMax) == 0x3Cu) ? 1 : -1];
 typedef char layout_assert_Xcp_FusionCal_magOff_offset[(offsetof(Xcp_FusionCal, magOff) == 0x40u) ? 1 : -1];
 typedef char layout_assert_Xcp_FusionCal_magScale_offset[(offsetof(Xcp_FusionCal, magScale) == 0x4Cu) ? 1 : -1];
 typedef char layout_assert_Xcp_FusionCal_magDeclDeg_offset[(offsetof(Xcp_FusionCal, magDeclDeg) == 0x58u) ? 1 : -1];

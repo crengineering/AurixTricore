@@ -73,7 +73,12 @@
  *                               shared by all three channels. Already
  *                               rate-invariant, unlike sigmaAccD/sigmaAccH
  *                               above, so this is only a live-tuning wire-up
- *   0x38  float32 reserved[2]
+ *   --- vertical plausibility limits (fusion.c), taken from reserved[0..1] --
+ *       no offset change, no field movement ---
+ *   0x38  float32 velDMax       |vertical speed| above which the estimate is
+ *                               re-acquired and verticalOk drops [m/s]
+ *   0x3C  float32 accBiasDMax   |down accelerometer bias| above which verticalOk
+ *                               drops [m/s^2]
  *
  *   --- magnetometer calibration, moved here from Xcp_Nvm in v1.19.28
  *       (Chris, 2026-10-19: "no NVM, flash defaults with a calibration
@@ -118,7 +123,8 @@ typedef struct
     float32 gateMinM;
 
     float32 sigmaAccRw;
-    float32 reserved[2];
+    float32 velDMax;
+    float32 accBiasDMax;
 
     float32 magOff[3];
     float32 magScale[3];
@@ -128,6 +134,14 @@ typedef struct
     uint32  notchEnable;
     float32 accLpfHz;
 } Xcp_FusionCal;
+
+/* Vertical plausibility limits -- public (like FCAL_NOTCH_Q) because fusion.c
+ * uses them as the fallback of its FusionCal_positive() clamp. Aircraft numbers,
+ * not filter constants. 5 m/s: well above anything this airframe flies in the
+ * vertical, far below the +57 m/s the 2026-11-28 flight-2 filter ran to.
+ * 0.5 m/s^2: the measured on-board down bias before take-off was -0.14. */
+#define FCAL_VEL_D_MAX         (5.0f)
+#define FCAL_ACC_BIAS_D_MAX    (0.5f)
 
 /* notchEnable bits (ImuFilter.c) */
 #define FCAL_NOTCH_ENABLE_H1   (0x1u)   /* 1/rev stages (unbalance)   */

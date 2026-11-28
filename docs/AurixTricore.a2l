@@ -1351,7 +1351,7 @@ ASAP2_VERSION 1 61
       ECU_ADDRESS 0x700305A8
     /end MEASUREMENT
 
-    /begin MEASUREMENT NavVerticalOk "1 once the barometer has anchored the vertical channel"
+    /begin MEASUREMENT NavVerticalOk "1 = vertical channel usable: anchored, covariance finite with position variance below the gate floor, barometer reject run < 10, |vertical speed| and |accelerometer bias| plausible; returns to 1 only after 1 s without any reason - the reasons are in NavVertFault"
       UBYTE NO_COMPU_METHOD 0 0 0 1
       ECU_ADDRESS 0x700305AC
     /end MEASUREMENT
@@ -1364,6 +1364,11 @@ ASAP2_VERSION 1 61
     /begin MEASUREMENT NavOriginSet "1 once a usable fix defined the tangent-plane origin"
       UBYTE NO_COMPU_METHOD 0 0 0 1
       ECU_ADDRESS 0x700305AE
+    /end MEASUREMENT
+
+    /begin MEASUREMENT NavVertFault "WHY NavVerticalOk is 0, as bits seen in the current fault episode (cleared when NavVerticalOk returns to 1): bit0 not anchored, bit1 covariance not finite or indefinite, bit2 position variance above the gate floor squared, bit3 barometer reject run, bit4 vertical speed above FusVelDMax, bit5 accelerometer bias above FusAccBiasDMax"
+      UBYTE NO_COMPU_METHOD 0 0 0 63
+      ECU_ADDRESS 0x700305AF
     /end MEASUREMENT
 
     /begin MEASUREMENT NavCovResets "numerical health-check trips. MUST stay 0 - any other value is a bug, not a tuning problem"
@@ -1538,6 +1543,16 @@ ASAP2_VERSION 1 61
     /begin CHARACTERISTIC FusSigmaAccBiasRw "TUNING - accelerometer bias random walk, shared by all three channels. Already rate-invariant (unlike sigmaAccDPsd/sigmaAccHPsd), so this only wires the fusion.c compile-time constant into the live block. Measured: the down-axis bias moved 0.0003 m/s^2 across 60 s at constant temperature"
       VALUE 0x70030634 RL_FLOAT32 1 NO_COMPU_METHOD 0.000001 1
       PHYS_UNIT "m/s^2/sqrt(s)"
+    /end CHARACTERISTIC
+
+    /begin CHARACTERISTIC FusVelDMax "TUNING - vertical speed limit: above this |velocity down| the vertical state is re-acquired from the barometer and NavVerticalOk drops (NavVertFault bit 4)"
+      VALUE 0x70030638 RL_FLOAT32 100 NO_COMPU_METHOD 0.1 100
+      PHYS_UNIT "m/s"
+    /end CHARACTERISTIC
+
+    /begin CHARACTERISTIC FusAccBiasDMax "TUNING - limit on the estimated down accelerometer bias: above this |accBias| NavVerticalOk drops (NavVertFault bit 5); the measured on-board value before take-off was -0.14"
+      VALUE 0x7003063C RL_FLOAT32 10 NO_COMPU_METHOD 0.01 10
+      PHYS_UNIT "m/s^2"
     /end CHARACTERISTIC
 
     /begin CHARACTERISTIC MagCalOff0 "CALIBRATION - magnetometer hard-iron offset on sensor axis 0, subtracted before the mount transform. Compiled default = calibration/board.json (this board, 2026-10-19); RAM-only, a write here is a trial until tools/mag_cal.py --write puts it into FusionCal.c"

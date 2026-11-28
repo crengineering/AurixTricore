@@ -248,7 +248,7 @@ extern volatile Xcp_Data g_xcpData;
  *   --- origin and counters ---
  *   0x90  float32 originLatDeg, originLonDeg, originAltM
  *   0x9C  uint32  baroRejects, baroResets, gnssRejects, gnssUpdates
- *   0xAC  uint8   verticalOk, horizontalOk, originSet, reserved2
+ *   0xAC  uint8   verticalOk, horizontalOk, originSet, vertFault
  *   0xB0  uint32  covResets    numerical health check trips — MUST be 0
  *   0xB4  uint32  gnssITow     iTOW of the last fix fused [ms]
  *   0xB8  uint32  gnssDupes    polls carrying an already-fused fix
@@ -327,7 +327,7 @@ typedef struct
     uint8   verticalOk;
     uint8   horizontalOk;
     uint8   originSet;
-    uint8   reserved2;
+    uint8   vertFault;
 
     uint32  covResets;
     uint32  gnssITow;

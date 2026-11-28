@@ -868,8 +868,11 @@
     "magic": {
       "skip": true
     },
-    "reserved2": {
-      "skip": true
+    "vertFault": {
+      "name": "NavVertFault",
+      "desc": "WHY NavVerticalOk is 0, as bits seen in the current fault episode (cleared when NavVerticalOk returns to 1): bit0 not anchored, bit1 covariance not finite or indefinite, bit2 position variance above the gate floor squared, bit3 barometer reject run, bit4 vertical speed above FusVelDMax, bit5 accelerometer bias above FusAccBiasDMax",
+      "lo": "0",
+      "hi": "63"
     },
     "tickMs": {
       "name": "NavTickMs",
@@ -1117,7 +1120,7 @@
     },
     "verticalOk": {
       "name": "NavVerticalOk",
-      "desc": "1 once the barometer has anchored the vertical channel",
+      "desc": "1 = vertical channel usable: anchored, covariance finite with position variance below the gate floor, barometer reject run < 10, |vertical speed| and |accelerometer bias| plausible; returns to 1 only after 1 s without any reason - the reasons are in NavVertFault",
       "lo": "0",
       "hi": "1"
     },
@@ -1214,8 +1217,19 @@
     "magic": {
       "skip": true
     },
-    "reserved": {
-      "skip": true
+    "velDMax": {
+      "name": "FusVelDMax",
+      "desc": "TUNING - vertical speed limit: above this |velocity down| the vertical state is re-acquired from the barometer and NavVerticalOk drops (NavVertFault bit 4)",
+      "unit": "m/s",
+      "lo": "0.1",
+      "hi": "100"
+    },
+    "accBiasDMax": {
+      "name": "FusAccBiasDMax",
+      "desc": "TUNING - limit on the estimated down accelerometer bias: above this |accBias| NavVerticalOk drops (NavVertFault bit 5); the measured on-board value before take-off was -0.14",
+      "unit": "m/s^2",
+      "lo": "0.01",
+      "hi": "10"
     },
     "twoKpAcc": {
       "name": "FusKpAccel",

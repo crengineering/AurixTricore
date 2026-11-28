@@ -1,0 +1,624 @@
+/* fusion.c -- fault detection, re-acquisition and reporting of the VERTICAL
+ * channel (nav-vertical-faults, stage 1).
+ *
+ * WHITE-BOX on purpose: this file #includes fusion.c (same technique as
+ * test_navtask.c / test_housekeeping.c) so a test can write NaN into s_chD.p
+ * and read the covariance back, which the public FusionValues cannot show. The
+ * black-box suite (test_fusion.c) stays written from the spec; this one is
+ * written from the failure of the 2026-11-28 outdoor flight 2, where with the
+ * rotors running near the ground the barometer sat about +1.75 m off and 0.7 m
+ * noisy, the filter rejected samples and doubled its covariance on each one,
+ * the covariance went indefinite, a NaN got into the barometer-bias row, and
+ * from then on every barometer and GNSS-altitude update fell into a branch that
+ * fused nothing and counted nothing: velD ran to +57 m/s while resets, covResets
+ * and verticalOk all said "fine".
+ *
+ * Scenario clock: the nav tick at 1 kHz (dt = 1 ms), barometer every 20th tick
+ * (50 Hz), GNSS every 100th (10 Hz) -- the rates of the real firmware.
+ * Frame: NED, d positive DOWN; the barometer counts UP, so a +5 m barometer
+ * offset is a -5 m measured d.
+ */
+#include "unity.h"
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include "Ifx_Types.h"
+#include "../src/bsw/fusion.c"
+#include "test_util_math.h"
+
+#define DT              0.001f
+#define BARO_EVERY      20u
+#define GNSS_EVERY      100u
+#define ALT0            600.0f      /* absolute altitude of the scenario [m] */
+#define TICKS_PER_S     1000u
+
+/* NavVertFault bit masks (docs/FUSION.md) */
+#define VF_NOT_ANCHORED 0x01u
+#define VF_COV          0x02u
+#define VF_POS_VAR      0x04u
+#define VF_BARO_RUN     0x08u
+#define VF_VEL          0x10u
+#define VF_ACC_BIAS     0x20u
+
+static const float32 ZERO3[3] = { 0.0f, 0.0f, 0.0f };
+
+typedef struct
+{
+    float32 baroOffset;     /* added to the barometer, positive UP [m]      */
+    float32 baroSigma;      /* barometer noise, 1 sigma [m]                 */
+    float32 gnssSigma;      /* GNSS altitude noise, 1 sigma [m]             */
+    float32 gnssHAcc;       /* reported horizontal accuracy [m]             */
+    boolean gnss;           /* feed a 10 Hz fix                             */
+    float32 climbRate;      /* true altitude rate, positive UP [m/s]        */
+} Scene;
+
+static uint32  s_tick;
+static float32 s_altTrue;   /* true altitude above the start [m]            */
+static uint32  s_iTow;
+static Rng     s_rng;
+
+static const Scene QUIET = { 0.0f, 0.0197f, 0.5f, 1.5f, TRUE, 0.0f };
+
+void setUp(void)
+{
+    FusionCal_init();
+    Fusion_init();
+    s_tick    = 0u;
+    s_altTrue = 0.0f;
+    s_iTow    = 0u;
+    rngSeed(&s_rng, 0xFA17u);
+}
+
+void tearDown(void) { }
+
+/* One nav tick of scenario sc. */
+static void simTick(FusionValues *f, const Scene *sc)
+{
+    if ((s_tick % BARO_EVERY) == 0u)
+    {
+        Fusion_setBaroAlt(ALT0 + s_altTrue + sc->baroOffset
+                          + (sc->baroSigma * rngN(&s_rng)), TRUE);
+    }
+
+    if ((sc->gnss != FALSE) && ((s_tick % GNSS_EVERY) == 0u))
+    {
+        s_iTow += 100u;
+        Fusion_setGnss(480000000, 110000000,
+                       ALT0 + s_altTrue + (sc->gnssSigma * rngN(&s_rng)),
+                       0.0f, 0.0f, sc->gnssHAcc, s_iTow, TRUE);
+    }
+
+    Fusion_update(f, ZERO3, DT, TRUE);
+    s_altTrue += sc->climbRate * DT;
+    s_tick++;
+}
+
+static void simSeconds(FusionValues *f, const Scene *sc, float32 seconds)
+{
+    const uint32 n = (uint32)(seconds * (float32)TICKS_PER_S);
+    uint32 i;
+
+    for (i = 0u; i < n; i++)
+    {
+        simTick(f, sc);
+    }
+}
+
+/* Is the vertical covariance a valid covariance? Cholesky of the CORRELATION
+ * matrix (P scaled by its own diagonal), so the 1e-5 .. 1 spread of the
+ * variances does not make a float32 matrix look indefinite by rounding alone.
+ * NaN anywhere makes a pivot fail the positive test. */
+static int chDPositiveDefinite(void)
+{
+    double a[FS_N][FS_N];
+    double l[FS_N][FS_N];
+    uint8  i;
+    uint8  j;
+    uint8  k;
+
+    for (i = 0u; i < FS_N; i++)
+    {
+        if (!(s_chD.p[i][i] > 0.0f))
+        {
+            return 0;
+        }
+    }
+    for (i = 0u; i < FS_N; i++)
+    {
+        for (j = 0u; j < FS_N; j++)
+        {
+            const double pij = 0.5 * ((double)s_chD.p[i][j] + (double)s_chD.p[j][i]);
+            a[i][j] = pij / sqrt((double)s_chD.p[i][i] * (double)s_chD.p[j][j]);
+            l[i][j] = 0.0;
+        }
+    }
+    for (i = 0u; i < FS_N; i++)
+    {
+        for (j = 0u; j <= i; j++)
+        {
+            double sum = a[i][j];
+
+            for (k = 0u; k < j; k++)
+            {
+                sum -= l[i][k] * l[j][k];
+            }
+            if (i == j)
+            {
+                if (!(sum > 0.0))
+                {
+                    return 0;
+                }
+                l[i][i] = sqrt(sum);
+            }
+            else
+            {
+                l[i][j] = sum / l[j][j];
+            }
+        }
+    }
+    return 1;
+}
+
+/* Anchored, converged and verticalOk == 1: 2 s quiet + 1.5 s for the hysteresis. */
+static void settle(FusionValues *f, const Scene *sc)
+{
+    simSeconds(f, sc, 3.5f);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(1u, f->verticalOk, "settle: verticalOk is not 1");
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0u, f->vertFault, "settle: reason bits not cleared");
+}
+
+/* ==========================================================================
+ * (a) a barometer step must not break the covariance
+ * ======================================================================== */
+
+static void barometerStepKeepsCovariance(boolean gnss)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+    uint32 i;
+    uint32 notPd = 0u;
+    char msg[200];
+
+    sc.gnss = gnss;
+    simSeconds(&f, &sc, 2.0f);
+
+    sc.baroOffset = 5.0f;
+    for (i = 0u; i < (3u * TICKS_PER_S); i++)
+    {
+        simTick(&f, &sc);
+        if (chDPositiveDefinite() == 0)
+        {
+            notPd++;
+        }
+    }
+
+    (void)snprintf(msg, sizeof msg,
+        "5 m barometer step, gnss=%d: covResets=%u, %u of 3000 ticks with P not positive definite, "
+        "p00=%g", (int)gnss, (unsigned)f.covResets, (unsigned)notPd, (double)f.p00);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, f.covResets, msg);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, notPd, msg);
+}
+
+void test_a_baro_step_keeps_covariance_without_gnss(void)
+{
+    barometerStepKeepsCovariance(FALSE);
+}
+
+void test_a_baro_step_keeps_covariance_with_gnss(void)
+{
+    barometerStepKeepsCovariance(TRUE);
+}
+
+/* ==========================================================================
+ * (b) a held barometer offset is re-acquired within 0.6 s, GNSS or not
+ * ======================================================================== */
+
+void test_b_held_baro_offset_reacquires_within_0p6s_with_gnss(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+    char msg[160];
+
+    simSeconds(&f, &sc, 2.0f);
+    TEST_ASSERT_EQUAL_UINT32(0u, f.resets);
+
+    sc.baroOffset = 5.0f;
+    simSeconds(&f, &sc, 0.6f);
+
+    (void)snprintf(msg, sizeof msg,
+        "+5 m barometer offset with consistent GNSS: resets=%u 0.6 s after onset (rejects=%u)",
+        (unsigned)f.resets, (unsigned)f.rejects);
+    TEST_ASSERT_TRUE_MESSAGE(f.resets >= 1u, msg);
+}
+
+void test_b_held_baro_offset_reacquires_within_0p6s_without_gnss(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+    char msg[160];
+
+    sc.gnss = FALSE;
+    simSeconds(&f, &sc, 2.0f);
+    sc.baroOffset = 5.0f;
+    simSeconds(&f, &sc, 0.6f);
+
+    (void)snprintf(msg, sizeof msg,
+        "+5 m barometer offset without GNSS: resets=%u 0.6 s after onset", (unsigned)f.resets);
+    TEST_ASSERT_TRUE_MESSAGE(f.resets >= 1u, msg);
+}
+
+/* ==========================================================================
+ * (c) NaN in the barometer-bias row is a counted, reported, recovered fault
+ * ======================================================================== */
+
+void test_c_nan_in_baro_bias_variance_is_detected_and_recovered(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+    char msg[200];
+
+    settle(&f, &sc);
+    TEST_ASSERT_EQUAL_UINT32(0u, f.covResets);
+
+    s_chD.p[FS_MEASB][FS_MEASB] = NAN;
+    simSeconds(&f, &sc, 0.001f);        /* exactly one tick */
+
+    (void)snprintf(msg, sizeof msg,
+        "after NaN in p[3][3]: covResets=%u verticalOk=%u vertFault=0x%02X",
+        (unsigned)f.covResets, (unsigned)f.verticalOk, (unsigned)f.vertFault);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(1u, f.covResets, msg);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0u, f.verticalOk, msg);
+    TEST_ASSERT_BITS_MESSAGE(VF_COV, VF_COV, f.vertFault, msg);
+
+    /* recovery: finite covariance, tracking the truth, no further resets */
+    simSeconds(&f, &sc, 3.0f);
+    TEST_ASSERT_TRUE_MESSAGE(chDPositiveDefinite() != 0, "P not positive definite 3 s after the fault");
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(1u, f.covResets, "further covariance resets after the fault");
+    TEST_ASSERT_FLOAT_WITHIN_MESSAGE(0.3f, 0.0f, f.a_d, "posD did not recover");
+    TEST_ASSERT_TRUE_MESSAGE(fabsf(f.a_v_d) < 0.2f, "velD did not recover");
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(1u, f.verticalOk, "verticalOk did not come back");
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0u, f.vertFault, "reason bits not cleared after recovery");
+}
+
+void test_c_nan_in_position_variance_row_is_detected(void)
+{
+    /* The hole the health check had: the old test looked at p00 and p11 only,
+     * so NaN anywhere else in P (here an off-diagonal) went unnoticed. */
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+
+    settle(&f, &sc);
+    s_chD.p[FS_POS][FS_ACCB] = NAN;
+    simSeconds(&f, &sc, 0.001f);
+
+    TEST_ASSERT_EQUAL_UINT32(1u, f.covResets);
+    TEST_ASSERT_EQUAL_UINT8(0u, f.verticalOk);
+}
+
+void test_c_nan_state_is_detected(void)
+{
+    /* NaN in the STATE with a perfectly finite P: before the fix the update
+     * fused the NaN innovation and the whole state stayed NaN. */
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+
+    settle(&f, &sc);
+    s_chD.x[FS_VEL] = NAN;
+    simSeconds(&f, &sc, 0.001f);
+
+    TEST_ASSERT_EQUAL_UINT32(1u, f.covResets);
+    TEST_ASSERT_TRUE(isfinite(f.a_v_d) != 0);
+    simSeconds(&f, &sc, 3.0f);
+    TEST_ASSERT_FLOAT_WITHIN(0.3f, 0.0f, f.a_d);
+}
+
+void test_c_nan_update_fault_is_counted(void)
+{
+    /* S = NaN reaches fusion_chanUpdate through a NaN in the observed column
+     * (here p[3][3], which the barometer's h = [1 0 0 1] picks up). The old
+     * code fell into the "S <= 0" branch, fused nothing and counted nothing.
+     * Poisoned AFTER the tick's predict by driving fusion_correctBaro directly,
+     * so the predict-side health check cannot be what catches it. */
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+
+    settle(&f, &sc);
+    {
+        const uint32 before = s_covResets;
+
+        s_chD.p[FS_MEASB][FS_MEASB] = NAN;
+        s_baroAlt = ALT0;
+        s_baroRef = ALT0;
+        fusion_correctBaro();
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(before + 1u, s_covResets,
+                                         "NaN S in the barometer update was not counted");
+        TEST_ASSERT_TRUE(chDPositiveDefinite() != 0);
+    }
+}
+
+void test_c_horizontal_nan_is_detected(void)
+{
+    /* The same health check serves the horizontal channels. p[3][3] is the
+     * element the old check could not see: the horizontal channels carry it as
+     * a permanent zero and nothing propagates it into p00 / p11. */
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+
+    settle(&f, &sc);
+    s_chN.p[FS_MEASB][FS_MEASB] = NAN;
+    simSeconds(&f, &sc, 0.001f);
+
+    TEST_ASSERT_EQUAL_UINT32(1u, f.covResets);
+    TEST_ASSERT_TRUE(isfinite(f.pNN) != 0);
+    TEST_ASSERT_TRUE(isfinite(f.posN) != 0);
+}
+
+/* ==========================================================================
+ * (d) flight-2 signature, synthetic
+ * ======================================================================== */
+
+void test_d_flight2_signature_stays_bounded_and_reports(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+    float32 maxVel = 0.0f;
+    float32 maxErr = 0.0f;
+    uint32  i;
+    uint32  runTicksOk = 0u;
+    char msg[240];
+
+    sc.gnssSigma = 1.0f;
+    simSeconds(&f, &sc, 2.0f);
+
+    sc.baroOffset = 1.75f;
+    sc.baroSigma  = 0.7f;
+    for (i = 0u; i < (30u * TICKS_PER_S); i++)
+    {
+        simTick(&f, &sc);
+
+        if (fabsf(f.a_v_d) > maxVel)
+        {
+            maxVel = fabsf(f.a_v_d);
+        }
+        if (!(fabsf(f.a_d) <= maxErr))
+        {
+            maxErr = fabsf(f.a_d);
+        }
+        if ((s_chD.rejectRun >= 10u) && (f.verticalOk != 0u))
+        {
+            runTicksOk++;
+        }
+    }
+
+    (void)snprintf(msg, sizeof msg,
+        "flight-2 signature: max|velD|=%g max|posD err|=%g resets=%u covResets=%u rejects=%u "
+        "ticks with run>=10 and verticalOk=1: %u, final d=%g v=%g p00=%g",
+        (double)maxVel, (double)maxErr, (unsigned)f.resets, (unsigned)f.covResets,
+        (unsigned)f.rejects, (unsigned)runTicksOk, (double)f.a_d, (double)f.a_v_d, (double)f.p00);
+    TEST_ASSERT_TRUE_MESSAGE(maxVel <= 5.0f, msg);
+    TEST_ASSERT_TRUE_MESSAGE(maxErr < 5.0f, msg);
+    TEST_ASSERT_TRUE_MESSAGE((f.resets + f.covResets) >= 1u, msg);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, runTicksOk, msg);
+    TEST_ASSERT_TRUE_MESSAGE(chDPositiveDefinite() != 0, msg);
+}
+
+/* ==========================================================================
+ * (e) verticalOk semantics
+ * ======================================================================== */
+
+void test_e_not_anchored_sets_bit0(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+
+    Fusion_update(&f, ZERO3, DT, TRUE);
+    TEST_ASSERT_EQUAL_UINT8(0u, f.verticalOk);
+    TEST_ASSERT_EQUAL_UINT8(VF_NOT_ANCHORED, f.vertFault);
+}
+
+void test_e_covariance_fault_sets_exactly_bit1(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+
+    settle(&f, &sc);
+    s_chD.p[FS_VEL][FS_VEL] = -1.0f;            /* indefinite */
+    simTick(&f, &sc);
+    TEST_ASSERT_EQUAL_UINT8(0u, f.verticalOk);
+    TEST_ASSERT_EQUAL_UINT8(VF_COV, f.vertFault);
+}
+
+void test_e_position_variance_above_gate_sets_exactly_bit2(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+    const float32 gm = g_fusionCal.gateMinM;
+
+    settle(&f, &sc);
+    s_chD.p[FS_POS][FS_POS] = (gm * gm) * 1.5f;
+    Fusion_update(&f, ZERO3, DT, TRUE);         /* no new sample: P is not shrunk */
+    TEST_ASSERT_EQUAL_UINT8(0u, f.verticalOk);
+    TEST_ASSERT_EQUAL_UINT8(VF_POS_VAR, f.vertFault);
+
+    /* cause gone: still 0 inside the 1 s hold */
+    s_chD.p[FS_POS][FS_POS] = 0.01f;
+    simSeconds(&f, &sc, 0.5f);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0u, f.verticalOk, "verticalOk back inside the 1 s hold");
+}
+
+void test_e_baro_reject_run_sets_exactly_bit3(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+    uint32 i;
+
+    settle(&f, &sc);
+    for (i = 0u; i < 9u; i++)                   /* 9 rejects: still fine */
+    {
+        Fusion_setBaroAlt(ALT0 + 5.0f, TRUE);
+        Fusion_update(&f, ZERO3, DT, TRUE);
+    }
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(1u, f.verticalOk, "9 rejected samples already dropped verticalOk");
+    TEST_ASSERT_EQUAL_UINT32(0u, f.resets);
+
+    Fusion_setBaroAlt(ALT0 + 5.0f, TRUE);       /* the 10th */
+    Fusion_update(&f, ZERO3, DT, TRUE);
+    TEST_ASSERT_EQUAL_UINT8(0u, f.verticalOk);
+    TEST_ASSERT_EQUAL_UINT8(VF_BARO_RUN, f.vertFault);
+    TEST_ASSERT_EQUAL_UINT32(0u, f.resets);     /* re-acquisition only at 25 */
+}
+
+void test_e_velocity_breach_reacquires_and_sets_exactly_bit4(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+
+    settle(&f, &sc);
+
+    /* inside the limit: left alone */
+    s_chD.x[FS_VEL] = 4.9f;
+    Fusion_update(&f, ZERO3, DT, TRUE);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, f.resets, "4.9 m/s re-acquired");
+    TEST_ASSERT_EQUAL_UINT8(1u, f.verticalOk);
+
+    s_chD.x[FS_VEL] = 5.5f;
+    Fusion_update(&f, ZERO3, DT, TRUE);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(1u, f.resets, "5.5 m/s was not re-acquired");
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, f.a_v_d);
+    TEST_ASSERT_EQUAL_UINT8(0u, f.verticalOk);
+    TEST_ASSERT_EQUAL_UINT8(VF_VEL, f.vertFault);
+
+    /* the limit is a calibration value, read every tick */
+    g_fusionCal.velDMax = 100.0f;
+    s_chD.x[FS_VEL] = 50.0f;
+    Fusion_update(&f, ZERO3, DT, TRUE);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(1u, f.resets, "velDMax cal value ignored");
+}
+
+void test_e_accel_bias_sets_exactly_bit5(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+
+    settle(&f, &sc);
+    s_chD.x[FS_ACCB] = 0.6f;
+    Fusion_update(&f, ZERO3, DT, TRUE);
+    TEST_ASSERT_EQUAL_UINT8(0u, f.verticalOk);
+    TEST_ASSERT_EQUAL_UINT8(VF_ACC_BIAS, f.vertFault);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, f.resets, "bias breach must not re-acquire");
+
+    s_chD.x[FS_ACCB] = -0.6f;                    /* sign does not matter */
+    Fusion_update(&f, ZERO3, DT, TRUE);
+    TEST_ASSERT_EQUAL_UINT8(VF_ACC_BIAS, f.vertFault);
+}
+
+void test_e_nan_limits_fall_back_to_defaults(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+
+    settle(&f, &sc);
+    g_fusionCal.velDMax     = NAN;
+    g_fusionCal.accBiasDMax = NAN;
+    s_chD.x[FS_VEL] = 6.0f;
+    Fusion_update(&f, ZERO3, DT, TRUE);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(1u, f.resets, "NaN velDMax disabled the check");
+    s_chD.x[FS_ACCB] = 0.6f;
+    Fusion_update(&f, ZERO3, DT, TRUE);
+    TEST_ASSERT_TRUE_MESSAGE((f.vertFault & VF_ACC_BIAS) != 0u, "NaN accBiasDMax disabled the check");
+}
+
+void test_e_hysteresis_one_second(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+
+    settle(&f, &sc);
+    s_chD.x[FS_ACCB] = 0.6f;
+    simTick(&f, &sc);
+    TEST_ASSERT_EQUAL_UINT8(0u, f.verticalOk);
+
+    /* cause gone: stays 0 for 1 s, then returns and the bits clear with it */
+    s_chD.x[FS_ACCB] = 0.0f;
+    simSeconds(&f, &sc, 0.9f);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0u, f.verticalOk, "returned before 1 s");
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(VF_ACC_BIAS, f.vertFault, "bit cleared before OK returned");
+    simSeconds(&f, &sc, 0.2f);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(1u, f.verticalOk, "did not return after 1 s");
+    TEST_ASSERT_EQUAL_UINT8(0u, f.vertFault);
+
+    /* a relapse inside the hold restarts it */
+    s_chD.x[FS_ACCB] = 0.6f;
+    simTick(&f, &sc);
+    s_chD.x[FS_ACCB] = 0.0f;
+    simSeconds(&f, &sc, 0.6f);
+    s_chD.x[FS_ACCB] = 0.6f;
+    simTick(&f, &sc);
+    s_chD.x[FS_ACCB] = 0.0f;
+    simSeconds(&f, &sc, 0.6f);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0u, f.verticalOk, "hold was not restarted by the relapse");
+    simSeconds(&f, &sc, 0.5f);
+    TEST_ASSERT_EQUAL_UINT8(1u, f.verticalOk);
+}
+
+/* ==========================================================================
+ * (f) nominal behaviour unchanged
+ *
+ * The expected numbers were recorded from the UNFIXED filter (fw 1.19.38) with
+ * the fixed seed above; tolerances state how far the Joseph form / the other
+ * changes may move a nominal run: 5 mm and 5 mm/s.
+ * ======================================================================== */
+
+#define QUIET_D_REF  (-0.377247f)
+#define QUIET_V_REF  (-0.003364f)
+#define CLIMB_D_REF  (-5.328841f)
+#define CLIMB_V_REF  (-1.054893f)
+#define NOMINAL_TOL_M    (0.005f)
+#define NOMINAL_TOL_MPS  (0.005f)
+
+void test_f_quiet_stationary_unchanged(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+    char msg[160];
+
+    simSeconds(&f, &sc, 20.0f);
+    (void)snprintf(msg, sizeof msg, "quiet 20 s: d=%.6f v=%.6f p00=%.6g rej=%u res=%u cov=%u ok=%u",
+                   (double)f.a_d, (double)f.a_v_d, (double)f.p00, (unsigned)f.rejects,
+                   (unsigned)f.resets, (unsigned)f.covResets, (unsigned)f.verticalOk);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, f.rejects, msg);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, f.resets, msg);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, f.covResets, msg);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(1u, f.verticalOk, msg);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0u, f.vertFault, msg);
+    TEST_ASSERT_FLOAT_WITHIN_MESSAGE(NOMINAL_TOL_M, QUIET_D_REF, f.a_d, msg);
+    TEST_ASSERT_FLOAT_WITHIN_MESSAGE(NOMINAL_TOL_MPS, QUIET_V_REF, f.a_v_d, msg);
+}
+
+void test_f_one_metre_per_second_climb_unchanged(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+    char msg[160];
+
+    simSeconds(&f, &sc, 5.0f);
+    sc.climbRate = 1.0f;
+    simSeconds(&f, &sc, 5.0f);
+    (void)snprintf(msg, sizeof msg, "climb 5 s: d=%.6f v=%.6f p00=%.6g rej=%u res=%u cov=%u ok=%u",
+                   (double)f.a_d, (double)f.a_v_d, (double)f.p00, (unsigned)f.rejects,
+                   (unsigned)f.resets, (unsigned)f.covResets, (unsigned)f.verticalOk);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, f.rejects, msg);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, f.resets, msg);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, f.covResets, msg);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(1u, f.verticalOk, msg);
+    TEST_ASSERT_FLOAT_WITHIN_MESSAGE(NOMINAL_TOL_M, CLIMB_D_REF, f.a_d, msg);
+    TEST_ASSERT_FLOAT_WITHIN_MESSAGE(NOMINAL_TOL_MPS, CLIMB_V_REF, f.a_v_d, msg);
+}
+
+int main(void)
+{
+    UNITY_BEGIN();
+    RUN_TEST(test_a_baro_step_keeps_covariance_with_gnss);
+    RUN_TEST(test_f_quiet_stationary_unchanged);
+    RUN_TEST(test_f_one_metre_per_second_climb_unchanged);
+    return UNITY_END();
+}

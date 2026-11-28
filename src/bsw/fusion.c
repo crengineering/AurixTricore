@@ -707,7 +707,7 @@ void Fusion_init(void)
     s_navState.verticalOk   = 0u;
     s_navState.horizontalOk = 0u;
     s_navState.originSet    = 0u;
-    s_navState.reserved     = 0u;
+    s_navState.vertFault    = 0u;
 }
 
 /* Is this a number the filter can safely use?
