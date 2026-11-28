@@ -235,6 +235,17 @@
 #define FUSION_REACQ_SETTLE_S   (1.0f)
 #define FUSION_P_VEL_REACQ      (0.01f)
 
+/* Cap on the barometer-bias variance after a re-acquisition that KEPT the bias
+ * mean [m^2] = (0.3 m)^2. The kept bias is the learned barometer-vs-GNSS split,
+ * not a fresh guess, so its variance must not go back to the 1 m^2 position
+ * prior: with equal variances a later barometer step is split 50/50 between
+ * position and bias, a lasting posD error of half the step (measured: +2.5 m
+ * held 1.0 s left bias +1.14 m and posD -1.1 m for good). The pre-fault variance
+ * is kept when it is finite and below this cap, else this value; 0.3 m is the
+ * order of the converged bias sigma (docs/FUSION.md: sqrt(0.19) = 0.43 m without
+ * GNSS, less with it). A bias that had to be zeroed takes the normal prior. */
+#define FUSION_P_MEASB_KEPT_MAX (0.09f)
+
 /* No valid IMU tick for this long [s] drops verticalOk (reason bit 6): the
  * status is only evaluated on valid ticks, so without it verticalOk would stay
  * frozen at its last value through an IMU outage. */
@@ -862,7 +873,6 @@ static uint8 fusion_chanUpdate(Fusion_Chan *ch, const float32 h[FS_N],
                 }
             }
 
-            ch->anchored = TRUE;
             result       = FUSION_UPD_ACCEPTED;
         }
     }
@@ -1120,14 +1130,27 @@ static void fusion_reacquireD(float32 z)
      * rest of P. Resetting it to 0 stepped posD by that bias (4.3 m in the
      * flight-2 replay). */
     float32 mb = s_chD.x[FS_MEASB];
+    const float32 pbOld = s_chD.p[FS_MEASB][FS_MEASB];
+    boolean kept = TRUE;
 
+    /* +/-FUSION_MEASB_MAX (50 m) is the state's own clamp. Kept as the band:
+     * without the GNSS slew clamp the split can legitimately reach ~20 m (the
+     * GNSS-altitude walk seen on 2026-11-28), so anything tighter would throw
+     * away a real, learned value. */
     if (!((mb > -FUSION_MEASB_MAX) && (mb < FUSION_MEASB_MAX)))
     {
-        mb = 0.0f;
+        mb   = 0.0f;
+        kept = FALSE;
     }
 
     fusion_chanReacquire(&s_chD, z - mb);
     s_chD.x[FS_MEASB] = mb;
+    if (kept != FALSE)
+    {
+        /* NaN-safe: NaN, <= 0 and >= cap all fall to the cap */
+        s_chD.p[FS_MEASB][FS_MEASB] = ((pbOld > 0.0f) && (pbOld < FUSION_P_MEASB_KEPT_MAX))
+                                    ? pbOld : FUSION_P_MEASB_KEPT_MAX;
+    }
     s_chD.p[FS_VEL][FS_VEL] = FUSION_P_VEL_REACQ;
     s_vertSettleS     = FUSION_REACQ_SETTLE_S;
 }
@@ -1195,10 +1218,19 @@ static void fusion_correctBaro(void)
     float32 r = sb * sb;
     uint8   result;
 
+    float32 gsEff = gs;
+
     if (s_vertSettleS > 0.0f)
     {
-        /* settling phase, see FUSION_REACQ_SETTLE_S */
+        /* settling phase, see FUSION_REACQ_SETTLE_S. The larger R applies to
+         * the UPDATE only; the gate must not widen with it (a gate of
+         * gateSigmaSq * S grows with R_eff and with the fresh prior, 5 m and more,
+         * and let a real 2.5 m barometer step in unrejected and uncounted). With
+         * gateSigmaSq = 0 the threshold is the gateMinM floor, i.e. the
+         * narrowest gate there is. */
         const float32 rSettle = (0.5f * gm) * (0.5f * gm);
+
+        gsEff = 0.0f;
 
         if (rSettle > r)
         {
@@ -1206,12 +1238,15 @@ static void fusion_correctBaro(void)
         }
     }
 
-    result = fusion_chanUpdate(&s_chD, h, z, r, gs, gm * gm, &y);
+    result = fusion_chanUpdate(&s_chD, h, z, r, gsEff, gm * gm, &y);
 
     if (result == FUSION_UPD_ACCEPTED)
     {
         s_navState.innov = y;
         s_chD.rejectRun  = 0u;
+        /* Anchoring of the vertical channel requires a FUSED BAROMETER sample;
+         * a GNSS-altitude update must not clear "not anchored" by itself. */
+        s_chD.anchored   = TRUE;
     }
     else if (result == FUSION_UPD_FAULT)
     {
@@ -1323,6 +1358,10 @@ static void fusion_correctGnss(void)
                            gateMinSq, &yE);
     okN = (rN == FUSION_UPD_ACCEPTED) ? TRUE : FALSE;
     okE = (rE == FUSION_UPD_ACCEPTED) ? TRUE : FALSE;
+    /* horizontal anchoring: an accepted POSITION fix (a velocity update alone
+     * does not anchor) */
+    if (okN != FALSE) { s_chN.anchored = TRUE; }
+    if (okE != FALSE) { s_chE.anchored = TRUE; }
 
     s_navState.innovN = yN;
     s_navState.innovE = yE;

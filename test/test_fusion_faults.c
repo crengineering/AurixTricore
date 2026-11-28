@@ -1032,6 +1032,72 @@ void test_r_barometer_excursions_in_flight_noise_do_not_loop(void)
 }
 
 /* ==========================================================================
+ * F1: a real barometer step arriving inside the settling phase is neither
+ * absorbed nor split into the bias
+ * ======================================================================== */
+
+void test_r_baro_step_released_inside_the_settling_phase_leaves_no_trace(void)
+{
+    const float32 hold[] = { 0.5f, 0.8f, 1.0f, 1.2f, 1.5f, 2.0f };
+    uint8 i;
+    char msg[200];
+
+    for (i = 0u; i < 6u; i++)
+    {
+        FusionValues f; memset(&f, 0, sizeof f);
+        Scene sc = QUIET;
+        float32 pos0;
+        float32 bias0;
+        float32 maxBias = 0.0f;
+        uint32 t;
+
+        setUp();
+        sc.gnss = FALSE;
+        settle(&f, &sc);
+        pos0  = f.a_d;
+        bias0 = f.baroBias;
+
+        sc.baroOffset = 2.5f;
+        simSeconds(&f, &sc, hold[i]);
+        sc.baroOffset = 0.0f;
+        for (t = 0u; t < (3u * TICKS_PER_S); t++)
+        {
+            simTick(&f, &sc);
+            if (fabsf(f.baroBias - bias0) > maxBias) { maxBias = fabsf(f.baroBias - bias0); }
+        }
+        (void)snprintf(msg, sizeof msg,
+            "+2.5 m held %g s: posD %g -> %g, baroBias %g -> %g (max move %g), resets %u, rejects %u",
+            (double)hold[i], (double)pos0, (double)f.a_d, (double)bias0, (double)f.baroBias,
+            (double)maxBias, (unsigned)f.resets, (unsigned)f.rejects);
+        TEST_ASSERT_TRUE_MESSAGE(fabsf(f.a_d - pos0) < 0.15f, msg);
+        TEST_ASSERT_TRUE_MESSAGE(maxBias < 0.2f, msg);
+    }
+}
+
+void test_r_anchoring_requires_a_barometer_sample(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+
+    /* GNSS fixes only, no barometer sample: the vertical channel stays not anchored */
+    {
+        uint32 i;
+        for (i = 0u; i < 3000u; i++)
+        {
+            if ((i % 100u) == 0u)
+            {
+                s_iTow += 100u;
+                Fusion_setGnss(480000000, 110000000, ALT0, 0.0f, 0.0f, 1.5f, s_iTow, TRUE);
+            }
+            Fusion_update(&f, ZERO3, DT, TRUE);
+        }
+    }
+    TEST_ASSERT_TRUE_MESSAGE(f.gnssUpdates > 0u, "the fixes were not fused");
+    TEST_ASSERT_EQUAL_UINT8(0u, f.verticalOk);
+    TEST_ASSERT_TRUE_MESSAGE((f.vertFault & VF_NOT_ANCHORED) != 0u, "GNSS altitude anchored the vertical channel");
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(1u, f.horizontalOk, "GNSS position no longer anchors the horizontal channels");
+}
+
+/* ==========================================================================
  * A3: a re-acquisition keeps the learned barometer bias
  * ======================================================================== */
 
@@ -1185,5 +1251,7 @@ int main(void)
     RUN_TEST(test_r_reacquisition_zeroes_a_non_finite_barometer_bias);
     RUN_TEST(test_r_plausibility_limits_outside_their_range_use_the_defaults);
     RUN_TEST(test_r_invalid_ticks_drop_vertical_ok_after_0p2s);
+    RUN_TEST(test_r_baro_step_released_inside_the_settling_phase_leaves_no_trace);
+    RUN_TEST(test_r_anchoring_requires_a_barometer_sample);
     return UNITY_END();
 }

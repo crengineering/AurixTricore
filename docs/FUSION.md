@@ -402,6 +402,20 @@ re-acquired as `pos = z - measB` so the barometer equation (h = [1 0 0 1]) holds
 with it, and only its variance goes back to the prior. NaN or out-of-band → 0.
 `velDMax` is accepted in 1..50 m/s and `accBiasDMax` in 0.1..5 m/s², anything
 else uses the default.
+**The settling phase does not hide a real barometer step.** During the settling
+second the larger R applies to the update only; the outlier gate is the
+`gateMinM` floor (2 m), not `gateSigmaSq * S` (which grew to 5 m and more with
+R_eff and the fresh prior and let a +2.5 m step in uncounted, 50/50 split between
+position and bias). The kept barometer-bias mean also keeps a SMALL variance
+(its pre-fault value if below `FUSION_P_MEASB_KEPT_MAX` = (0.3 m)², else that
+value): it is the learned split, not a guess, so a later step goes into the
+position. A bias that had to be zeroed takes the normal prior. The band for a
+kept bias stays ±`FUSION_MEASB_MAX` (50 m, the state's own clamp): without the
+GNSS slew clamp the split legitimately reached ~20 m on 2026-11-28.
+**Anchoring** of the vertical channel needs a fused barometer sample (a
+GNSS-altitude update no longer clears bit 0 by itself); horizontal anchoring
+needs an accepted GNSS position fix.
+
 **Bit 6 of `vertFault`:** no valid IMU tick for more than 0.2 s (counted on
 `Fusion_update(valid = FALSE)` calls; a nonsense dt counts as 1 ms) drops
 `verticalOk`; the 1 s hysteresis applies afterwards. A `Fusion_update` that is
