@@ -486,6 +486,49 @@ void test_k_p_stays_positive_definite_for_realistic_barometer_noise(void)
     }
 }
 
+/* Step 4: no inflation on a vertical reject, clamp on all four variances. */
+
+void test_h_vertical_reject_does_not_inflate_the_covariance(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+    float32 p00Before;
+    uint32 i;
+
+    settle(&f, &sc);
+    p00Before = s_chD.p[FS_POS][FS_POS];
+    for (i = 0u; i < 8u; i++)
+    {
+        Fusion_setBaroAlt(ALT0 + 5.0f, TRUE);
+        Fusion_update(&f, ZERO3, DT, TRUE);
+    }
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(8u, f.rejects, "the 5 m samples were not rejected");
+    TEST_ASSERT_TRUE_MESSAGE(s_chD.p[FS_POS][FS_POS] < (1.5f * p00Before),
+                             "p00 grew by more than predict explains: the reject inflated it");
+}
+
+void test_h_clamp_holds_the_largest_of_all_four_variances(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+    float32 worst;
+
+    settle(&f, &sc);
+    s_chD.p[FS_ACCB][FS_ACCB] = 5.0e6f;         /* a bias variance running away */
+    Fusion_update(&f, ZERO3, DT, TRUE);
+
+    worst = fusion_chanWorstVar(&s_chD);
+    TEST_ASSERT_TRUE_MESSAGE(worst <= (FUSION_P_MAX * 1.0001f), "p22 above FUSION_P_MAX was not clamped");
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, f.covResets, "saturation is not a fault");
+    TEST_ASSERT_TRUE(chDPositiveDefinite() != 0);
+
+    s_chD.p[FS_MEASB][FS_MEASB] = 5.0e6f;
+    Fusion_update(&f, ZERO3, DT, TRUE);
+    TEST_ASSERT_TRUE_MESSAGE(fusion_chanWorstVar(&s_chD) <= (FUSION_P_MAX * 1.0001f),
+                             "p33 above FUSION_P_MAX was not clamped");
+    TEST_ASSERT_EQUAL_UINT32(0u, f.covResets);
+}
+
 /* ==========================================================================
  * (d) flight-2 signature, synthetic
  * ======================================================================== */
@@ -530,8 +573,63 @@ void test_d_flight2_signature_stays_bounded_and_reports(void)
         (unsigned)f.rejects, (unsigned)runTicksOk, (double)f.a_d, (double)f.a_v_d, (double)f.p00);
     TEST_ASSERT_TRUE_MESSAGE(maxVel <= 5.0f, msg);
     TEST_ASSERT_TRUE_MESSAGE(maxErr < 5.0f, msg);
-    TEST_ASSERT_TRUE_MESSAGE((f.resets + f.covResets) >= 1u, msg);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, f.covResets, msg);
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, runTicksOk, msg);
+    TEST_ASSERT_TRUE_MESSAGE(chDPositiveDefinite() != 0, msg);
+}
+
+/* The same noise and offset, plus the part the plain signature lacks: sustained
+ * excursions of the kind rotor wash near the ground produces (the barometer
+ * reads 6 m high for 1 s out of every 5 s). Here the filter MUST fall back on
+ * re-acquisition, and say so. */
+void test_d_sustained_excursions_reacquire_and_report(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+    float32 maxVel = 0.0f;
+    float32 maxErr = 0.0f;
+    uint32  i;
+    uint32  runTicksOk = 0u;
+    uint32  okTicks = 0u;
+    char msg[240];
+
+    sc.gnssSigma = 1.0f;
+    simSeconds(&f, &sc, 2.0f);
+
+    sc.baroSigma = 0.7f;
+    for (i = 0u; i < (30u * TICKS_PER_S); i++)
+    {
+        sc.baroOffset = 1.75f + ((((i / TICKS_PER_S) % 5u) == 4u) ? 6.0f : 0.0f);
+        simTick(&f, &sc);
+
+        if (fabsf(f.a_v_d) > maxVel)
+        {
+            maxVel = fabsf(f.a_v_d);
+        }
+        if (!(fabsf(f.a_d) <= maxErr))
+        {
+            maxErr = fabsf(f.a_d);
+        }
+        if ((s_chD.rejectRun >= 10u) && (f.verticalOk != 0u))
+        {
+            runTicksOk++;
+        }
+        if (f.verticalOk != 0u)
+        {
+            okTicks++;
+        }
+    }
+
+    (void)snprintf(msg, sizeof msg,
+        "sustained excursions: max|velD|=%g max|posD err|=%g resets=%u covResets=%u rejects=%u "
+        "ticks with run>=10 and verticalOk=1: %u, verticalOk=1 on %u of 30000 ticks, final d=%g v=%g",
+        (double)maxVel, (double)maxErr, (unsigned)f.resets, (unsigned)f.covResets,
+        (unsigned)f.rejects, (unsigned)runTicksOk, (unsigned)okTicks, (double)f.a_d, (double)f.a_v_d);
+    TEST_ASSERT_TRUE_MESSAGE(maxVel <= 5.0f, msg);
+    TEST_ASSERT_TRUE_MESSAGE(maxErr < 8.0f, msg);
+    TEST_ASSERT_TRUE_MESSAGE(f.resets >= 1u, msg);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, runTicksOk, msg);
+    TEST_ASSERT_TRUE_MESSAGE(okTicks < 30000u, msg);
     TEST_ASSERT_TRUE_MESSAGE(chDPositiveDefinite() != 0, msg);
 }
 
@@ -750,13 +848,19 @@ void test_f_one_metre_per_second_climb_unchanged(void)
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_a_baro_step_keeps_covariance_without_gnss);
     RUN_TEST(test_a_baro_step_keeps_covariance_with_gnss);
+    RUN_TEST(test_b_held_baro_offset_reacquires_within_0p6s_with_gnss);
+    RUN_TEST(test_b_held_baro_offset_reacquires_within_0p6s_without_gnss);
     RUN_TEST(test_c_nan_state_is_detected);
     RUN_TEST(test_c_nan_update_fault_is_counted);
     RUN_TEST(test_c_horizontal_nan_is_detected);
     RUN_TEST(test_k_joseph_is_selected_for_the_vertical_channel_only);
     RUN_TEST(test_k_joseph_matches_the_shortcut_and_is_symmetric);
     RUN_TEST(test_k_p_stays_positive_definite_for_realistic_barometer_noise);
+    RUN_TEST(test_h_vertical_reject_does_not_inflate_the_covariance);
+    RUN_TEST(test_h_clamp_holds_the_largest_of_all_four_variances);
+    RUN_TEST(test_d_flight2_signature_stays_bounded_and_reports);
     RUN_TEST(test_f_quiet_stationary_unchanged);
     RUN_TEST(test_f_one_metre_per_second_climb_unchanged);
     return UNITY_END();

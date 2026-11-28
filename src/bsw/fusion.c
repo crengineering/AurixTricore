@@ -127,11 +127,18 @@
  * against the board (-8.2 g) left the estimate at 293 m and climbing, with
  * 4282 consecutive rejections at the full 50 Hz.
  *
- * Two layers. Every rejection INFLATES P, so an estimate the filter has reason
- * to doubt stops being defended and the gate reopens on its own. If that is
- * still not enough after FUSION_REJECT_MAX consecutive samples (0.5 s at
- * 50 Hz), the state is simply wrong: re-acquire from the barometer rather than
- * defend a fiction. */
+ * ONE layer for the vertical channel: after FUSION_REJECT_MAX consecutive
+ * BAROMETER rejects (0.5 s at 50 Hz) the state is simply wrong, so re-acquire
+ * from the barometer rather than defend a fiction -- regardless of GNSS (the
+ * run is the barometer's alone, see fusion_chanUpdate).
+ *
+ * The earlier second layer, doubling P on every reject so the gate reopened by
+ * itself, is GONE for the vertical channel. Against a barometer that is wrong
+ * for good (flight 2: +1.75 m offset, 0.7 m noise) it did the opposite of
+ * helping: 2^n growth of the whole matrix, rounding it indefinite within 44 s,
+ * and the re-acquisition it was meant to back up never ran. The horizontal
+ * channels keep the inflation (GNSS position is not a relative sensor with a
+ * bias state and no flight showed the failure there). */
 #define FUSION_REJECT_INFLATE   (2.0f)
 #define FUSION_REJECT_MAX       (25u)
 
@@ -308,23 +315,33 @@ static void fusion_chanResetCov(Fusion_Chan *ch)
     ch->p[FS_MEASB][FS_MEASB] = ch->pMeasBInit;
 }
 
+/* The largest of the four variances. Every term counts: the clamp used to look
+ * at position and velocity only, so a bias variance running away was never
+ * held. */
+static float32 fusion_chanWorstVar(const Fusion_Chan *ch)
+{
+    float32 worst = ch->p[FS_POS][FS_POS];
+    uint8   i;
+
+    for (i = FS_VEL; i < FS_N; i++)
+    {
+        if (ch->p[i][i] > worst)
+        {
+            worst = ch->p[i][i];
+        }
+    }
+
+    return worst;
+}
+
 /* Hold the covariance at "maximally uncertain" without discarding it. Scaling
  * the whole matrix by one positive factor keeps it a valid covariance and
  * preserves every correlation the filter has learned. */
 static void fusion_chanClampCov(Fusion_Chan *ch)
 {
-    float32 worst = ch->p[FS_POS][FS_POS];
+    const float32 worst = fusion_chanWorstVar(ch);
     uint8   i;
     uint8   j;
-
-    if (ch->p[FS_VEL][FS_VEL] > worst)
-    {
-        worst = ch->p[FS_VEL][FS_VEL];
-    }
-    else
-    {
-        /* position is the more uncertain of the two */
-    }
 
     if (worst > FUSION_P_MAX)
     {
@@ -560,8 +577,7 @@ static boolean fusion_chanPredict(Fusion_Chan *ch, float32 a, float32 dt)
         /* Negative, NaN or infinite. Not saturation -- corruption. */
         healthy = FALSE;
     }
-    else if ((ch->p[FS_POS][FS_POS] > FUSION_P_MAX)
-             || (ch->p[FS_VEL][FS_VEL] > FUSION_P_MAX))
+    else if (fusion_chanWorstVar(ch) > FUSION_P_MAX)
     {
         /* Honest saturation, NOT a fault, so it deliberately does not count as
          * a health-check trip. A channel with no absolute reference — north
@@ -822,7 +838,8 @@ static void fusion_boundMeasBias(Fusion_Chan *ch)
     }
 }
 
-/* Widen the covariance after a rejection so the gate reopens on its own. */
+/* Widen the covariance after a rejection so the gate reopens on its own.
+ * HORIZONTAL channels only -- the vertical one re-acquires instead. */
 static void fusion_chanInflate(Fusion_Chan *ch)
 {
     uint8 i;
@@ -1136,7 +1153,8 @@ static void fusion_correctBaro(void)
         }
         else
         {
-            fusion_chanInflate(&s_chD);
+            /* Rejected, run still short. Nothing else happens on purpose: the
+             * covariance is NOT widened any more (see FUSION_REJECT_MAX). */
         }
     }
 }
