@@ -50,7 +50,7 @@
  *
  * ⚠️ Raised 8 -> 16 on 2026-08-26, BEFORE it became a problem rather than
  * after. Once the navigation state got its own block, the master needs two
- * measurement blocks streamed: Xcp_Data (248 B) and Xcp_Fusion (240 B) is
+ * measurement blocks streamed: Xcp_Data (248 B then) and Xcp_Fusion (240 B then) is
  * 488 bytes, and at 63 bytes per ODT that is 4 + 4 = exactly 8. The budget was
  * full to the byte, and the next measurement added to EITHER block would have
  * overflowed it — with the failure landing in the GUI, as a signal that

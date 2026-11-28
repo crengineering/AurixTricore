@@ -239,6 +239,18 @@ target_link_libraries(test_navstate PRIVATE unity test_common)
 add_test(NAME navstate COMMAND test_navstate)
 
 #[[
+Housekeeping: the 10 ms measurement publish and the 100 ms diagnostics.
+test_housekeeping.c #includes Housekeeping.c directly and stubs everything it
+calls (NavState_get, the measurements setters, diagnostics, GPIO), so no other
+source is listed.
+]]
+add_executable(test_housekeeping
+    test_housekeeping.c
+)
+target_link_libraries(test_housekeeping PRIVATE unity test_common)
+add_test(NAME housekeeping COMMAND test_housekeeping)
+
+#[[
 NavTask (T11, docs/REFACTORING_PLAN.md §4): NavTask_inputValid, the dt/NaN/
 AHRS_RUNNING/present gate -- the one piece of NavTask_step worth a host test.
 test_navtask.c #includes NavTask.c directly to reach navTask_dtValid (static),
@@ -263,12 +275,6 @@ there. IMPORTANT: SharedRam.c is NOT listed as a source below -- it is
 already compiled once into `estimator` (below); listing it again here would
 link two definitions of g_coreStats et al. into the same executable.
 ]]
-add_executable(test_housekeeping
-    test_housekeeping.c
-)
-target_link_libraries(test_housekeeping PRIVATE unity test_common)
-add_test(NAME housekeeping COMMAND test_housekeeping)
-
 add_executable(test_navtask
     test_navtask.c
     ${BSW}/NavState.c

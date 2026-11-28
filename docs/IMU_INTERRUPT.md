@@ -297,9 +297,9 @@ precisely for this (`tools/xcp_read.py` header comment). So the whole measuremen
 lives in plain globals in a temporary module.
 
 This matters because both budgets are effectively exhausted:
-- `Xcp_Data` ends at `0xF8` with **8 bytes** before `Xcp_Cal` at `0x70030100`
+- `Xcp_Data` ends at `0xFC` with **4 bytes** before `Xcp_Cal` at `0x70030100`
   (`Measurements.h`, the `Xcp_Fusion` comment). The "~40 bytes free" figure in
-  memory predates the fusion fields — **it is now 8**. Nothing useful fits.
+  memory predates the fusion fields — **it is now 4** (8 until `ethTxDrops`, v1.19.36). Nothing useful fits.
 - `diagStatus` is **full**: bits 27-30 were the last four and were spent on the
   peripheral diagnostics (`docs/DIAGNOSTICS.md`).
 

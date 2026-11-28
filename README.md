@@ -271,7 +271,7 @@ Blocks are placed by the linker script (`Lcf_Tasking_Tricore_Tc.lsl`),
 | `Xcp_FusionCal` — estimator tuning | `0x70030600` | RAM only | `FusionCal.h` |
 | `Xcp_Esc` — motor state + ESC telemetry | `0x70030700` | RAM only | `Measurements.h` |
 
-`Xcp_Data` is **full**: its last field ends within 8 bytes of the 256-byte
+`Xcp_Data` is **full**: its last field ends within 4 bytes of the 256-byte
 boundary, so the next appended measurement collides with `Xcp_Cal`.
 
 That is why the navigation state lives in its own block. `Xcp_Fusion`
@@ -583,7 +583,7 @@ reproduces locally with one command.
 
 ### Open
 
-- [ ] **`Xcp_Data` is full.** The last field ends within 8 bytes of the
+- [ ] **`Xcp_Data` is full.** The last field ends within 4 bytes of the
       256-byte boundary, so the next measurement collides with `Xcp_Cal`.
       The navigation state sidestepped this by taking its own block —
       `Xcp_Fusion` at `0x70030500` — which moves no existing address and keeps

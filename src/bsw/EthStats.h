@@ -33,7 +33,9 @@ uint16 EthStats_getLinkMbits(void);
 
 /** \return frames the lwIP port dropped since boot because the MAC had no
  *  transmit descriptor free in time (bounded wait in netif.c). Stays 0 on a
- *  healthy link; counts up when the link is gone while something still sends. */
+ *  healthy link AND when the link is down (lwIP then refuses the send before
+ *  it reaches the driver). Counts only while the link is up but the MAC does
+ *  not release its transmit descriptors. */
 uint32 EthStats_getTxDrops(void);
 
 #endif /* ETHSTATS_H */

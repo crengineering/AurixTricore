@@ -218,7 +218,7 @@
     },
     "ethTxDrops": {
       "name": "EthTxDrops",
-      "desc": "frames dropped since boot because the Ethernet MAC had no transmit descriptor free in time (bounded wait in the lwIP port). 0 on a healthy link; counts while the link is gone and something still sends",
+      "desc": "frames dropped since boot because the Ethernet MAC had no transmit descriptor free in time (bounded wait in the lwIP port). 0 on a healthy link and also when the link is down (the send is then refused before it reaches the driver); counts only while the link is up but the MAC does not release its transmit descriptors",
       "unit": "-",
       "lo": "0",
       "hi": "4294967295"

@@ -60,7 +60,7 @@ verweisen hierher statt eigene Stände zu führen.
 | Ressource | Stand | Konsequenz |
 |---|---|---|
 | `diagStatus` | **VOLL — 32/32 Bits belegt** (0–26 Board+Peripherie, 27–30 GNSS seit der NEO-M9N-Integration, 31 Cal) | Das **nächste** Gerät (Flight-IMU-Slots, 4× ESC-Telemetrie) erzwingt die Migration der gerätespezifischen Fehler in ein Status-Array pro Peripherie (`PeriphDiag_Id`-indiziert); `diagStatus` bleibt dann für Board-Fehler. Ändert `Xcp_Data`, A2L und die `BIT_MASK`-Zeilen der GUI gemeinsam |
-| `Xcp_Data` | letztes Feld endet **`0xF8`** → **8 Bytes frei** vor `Xcp_Cal` @`0x…100` (IMU_INTERRUPT.md §, REFACTORING_PLAN.md §) | praktisch voll — jedes echte Gerät braucht mehr; Erweiterung heißt Block-Umbau per CODEMAP |
+| `Xcp_Data` | letztes Feld endet **`0xFC`** → **4 Bytes frei** vor `Xcp_Cal` @`0x…100` (IMU_INTERRUPT.md §, REFACTORING_PLAN.md §) | praktisch voll — jedes echte Gerät braucht mehr; Erweiterung heißt Block-Umbau per CODEMAP |
 
 *(Der frühere Hinweis an dieser Stelle — „Bits 27–30 sind die letzten vier
 freien" — war seit der GNSS-Integration veraltet; ebenso ist der Kommentar

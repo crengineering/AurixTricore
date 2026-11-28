@@ -157,8 +157,9 @@ void test_body_ned_round_trip(void)
         Ahrs_update(&v, accLevel, gyro, DT, TRUE);
 
         /* Only nedToBody is exported. bodyToNed is R(q) with q as published in
-         * Ahrs_Values, which is the same contract; the round trip therefore
-         * also checks that the exported rotation really uses that quaternion. */
+         * Ahrs_Values. Ahrs_nedToBody() takes that q as a parameter, so this
+         * round trip checks the rotation formula against R(q); it no longer
+         * says anything about which quaternion the filter uses internally. */
         float R[9]; quatToR(v.q, R);
         float32 vbody[3] = { rngN(&r) * 10.0f, rngN(&r) * 10.0f, rngN(&r) * 10.0f };
         float32 vned[3], back[3];

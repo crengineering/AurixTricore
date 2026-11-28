@@ -561,7 +561,7 @@ ASAP2_VERSION 1 61
       PHYS_UNIT "-"
     /end MEASUREMENT
 
-    /begin MEASUREMENT EthTxDrops "frames dropped since boot because the Ethernet MAC had no transmit descriptor free in time (bounded wait in the lwIP port). 0 on a healthy link; counts while the link is gone and something still sends"
+    /begin MEASUREMENT EthTxDrops "frames dropped since boot because the Ethernet MAC had no transmit descriptor free in time (bounded wait in the lwIP port). 0 on a healthy link and also when the link is down (the send is then refused before it reaches the driver); counts only while the link is up but the MAC does not release its transmit descriptors"
       ULONG NO_COMPU_METHOD 0 0 0 4294967295
       ECU_ADDRESS 0x700300F8
       PHYS_UNIT "-"

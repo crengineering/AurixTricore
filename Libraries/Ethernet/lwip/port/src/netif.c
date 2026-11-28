@@ -298,11 +298,19 @@ volatile u32_t g_netifTxDrops = 0u;
  * descriptor's OWN bit in a loop with no exit: if the DMA stops handing
  * descriptors back (link or reference clock gone), that loop never returns
  * and the calling core -- CPU0, which also sends the DShot frames -- hangs.
- * One poll is a function call and a volatile read, a few tens of ns; a full
- * frame of this project leaves the wire in about 10 us at 100 Mbit/s and
- * 100 us at 10 Mbit/s. 20000 polls are several hundred us: enough for any
- * frame in flight, short against the 1 ms DShot period only in sum with the
- * caller's own limit (xcpDaqCycle stops its cycle at the first failed send). */
+ * One poll is a call into IfxGeth_Eth_getTransmitBuffer() and a volatile read,
+ * about 12 to 20 CPU cycles. 20000 polls are therefore roughly 0,8 to 1,3 ms
+ * at 300 MHz (estimated from the code, not measured): about one DShot period.
+ * A 64-byte XCP frame leaves the wire in well under 0,1 ms even at
+ * 10 Mbit/s, so the bound is not reached on a working link; a full 1514-byte
+ * frame at 10 Mbit/s takes 1,2 ms and could reach it.
+ * A wait that runs out delays Task_Dshot by about one tick. xcpDaqCycle stops
+ * its cycle at the first failed send, so the stream costs at most one such
+ * wait per 10 ms. Other senders (XCP responses, ARP, ICMP, the echo servers)
+ * can each run into it once per frame they send.
+ * With the link DOWN this code is not reached at all: lwIP refuses the send
+ * earlier (no route). It matters when the link is up but the DMA keeps the
+ * descriptors. */
 #define NETIF_TX_WAIT_TRIES   (20000u)
 
 static u8_t *low_level_waitTxBuffer(IfxGeth_Eth *ethernetif)

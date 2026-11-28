@@ -38,7 +38,7 @@ volatile Xcp_Data g_xcpData;
 #endif
 
 /* The navigation state lives in its own block at the next free 256-byte slot,
- * because Xcp_Data has 8 bytes left before Xcp_Cal and this needs 180. Putting
+ * because Xcp_Data has 4 bytes left before Xcp_Cal and this needs 180. Putting
  * it here rather than growing Xcp_Data means no existing address moves.
  * g_xcpFusion returns here from its own TU, XcpFusionPlace.c (deleted, T4) --
  * that split existed only because a second `__at()` in this file tripped
