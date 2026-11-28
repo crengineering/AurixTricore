@@ -38,7 +38,8 @@
  * whitelist now uses (uint32)&g_fusionCal, so Lcf_Tasking_Tricore_Tc.lsl
  * (LCF_XCP_FUSIONCAL_START) is the only place 0x70030600 is written down. */
 #define XCP_FUSIONCAL_MAGIC  0x4C414346u        /* "FCAL" */
-#define XCP_FUSIONCAL_SIZE   104u
+#define XCP_FUSIONCAL_SIZE   116u
+#define XCP_FUSIONCAL_SLOT   256u        /* the slot between two XCP blocks */
 
 /* Layout (little-endian, all 4-byte aligned; verify against
  * FusionCal.src after any edit — TASKING aligns uint32 to 2 bytes):
@@ -101,6 +102,17 @@
  *                               accelerometer BEHIND the notches, in front of
  *                               the AHRS gate [Hz]; 0 (or anything outside
  *                               1 … 400) = off. Gyro is not low-passed here.
+ *
+ *   --- rotor-dependent barometer noise and GNSS-altitude slew (fusion.c,
+ *       stage 2 of the vertical fix), appended at the END: nothing above moved ---
+ *   0x68  float32 sigmaBaroSpin barometer noise while the rotors spin [m],
+ *                               replaces sigmaBaro in R; default 0.6
+ *   0x6C  float32 gnssAltSlewMps  largest rate GNSS altitude may move the
+ *                               position [m/s]; 0 = GNSS-altitude update off;
+ *                               NaN / absurd -> 0.001
+ *   0x70  float32 rotorOnRpm    rotors count as spinning above this rpm on any
+ *                               motor [rpm]; default 2000
+ *   (struct ends at 0x74, the slot is 0x100)
  */
 typedef struct
 {
@@ -133,7 +145,24 @@ typedef struct
     float32 notchQ;
     uint32  notchEnable;
     float32 accLpfHz;
+
+    float32 sigmaBaroSpin;
+    float32 gnssAltSlewMps;
+    float32 rotorOnRpm;
 } Xcp_FusionCal;
+
+/* Compile-time invariants Xcp.c's write whitelist depends on (negative-array-size
+ * idiom: TASKING rejects _Static_assert under this project's flags). The whitelist
+ * itself bounds on sizeof(Xcp_FusionCal); these two say the claimed size has not
+ * drifted below the struct and the struct still fits the 256-byte slot -- a field
+ * past the slot would land in the next XCP block. */
+/* cppcheck-suppress misra-c2012-2.3 ; deviation: the type itself is the check
+ * (negative-array-size assertion), same as the generated LayoutAssert_gen.h. */
+typedef char fusioncal_slot_covers_struct[
+    (XCP_FUSIONCAL_SIZE >= sizeof(Xcp_FusionCal)) ? 1 : -1];
+/* cppcheck-suppress misra-c2012-2.3 ; deviation: as above. */
+typedef char fusioncal_struct_fits_slot[
+    (sizeof(Xcp_FusionCal) <= XCP_FUSIONCAL_SLOT) ? 1 : -1];
 
 /* Vertical plausibility limits -- public (like FCAL_NOTCH_Q) because fusion.c
  * uses them as the fallback of its FusionCal_positive() clamp. Aircraft numbers,
@@ -142,6 +171,14 @@ typedef struct
  * 0.5 m/s^2: the measured on-board down bias before take-off was -0.14. */
 #define FCAL_VEL_D_MAX         (5.0f)
 #define FCAL_ACC_BIAS_D_MAX    (0.5f)
+
+/* Stage 2 defaults, public like the others above: fusion.c / NavTask.c use them
+ * as the fallback of their sanitising reads. Aircraft numbers (measured
+ * 2026-11-28: barometer sd 0.40-0.73 m with the rotors on).
+ * Slew 0.001 m/s: the GNSS altitude may pull the position by 1 mm/s at most. */
+#define FCAL_SIGMA_BARO_SPIN   (0.6f)
+#define FCAL_GNSS_ALT_SLEW     (0.001f)
+#define FCAL_ROTOR_ON_RPM      (2000.0f)
 
 /* Accepted range of velDMax is 1..50 m/s and of accBiasDMax 0.1..5 m/s^2
  * (fusion.c); anything outside, NaN included, uses the default above. */

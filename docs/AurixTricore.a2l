@@ -15,7 +15,7 @@
  *   Xcp_Nvm   (persistent, DFLASH)    0x70030200, 16 bytes, Nvm.h
  *   Xcp_Gpio  (GPIO control, RAM only) 0x70030300, 52 bytes, gpio.h
  *   Xcp_Fusion (navigation state)     0x70030500, 252 bytes, Measurements.h
- *   Xcp_FusionCal (estimator tuning)  0x70030600, 104 bytes, FusionCal.h
+ *   Xcp_FusionCal (estimator tuning)  0x70030600, 116 bytes, FusionCal.h
  *   Xcp_Esc   (ESC telemetry)         0x70030700, 256 bytes, Measurements.h
  * Transport: XCP on UDP/IP, port 5555, station 192.168.0.10.
  * DAQ: dynamic, 1 list, event channel 0 = 10 ms task.
@@ -1598,6 +1598,21 @@ ASAP2_VERSION 1 61
     /begin CHARACTERISTIC AccLpfHz "TUNING - corner of the 2nd-order low-pass on the accelerometer behind the rpm notches, in front of the AHRS gate (ImuFilter.c). 15 = default; 0 (or outside 1..400) = off. Gyro is not low-passed"
       VALUE 0x70030664 RL_FLOAT32 400 NO_COMPU_METHOD 0 400
       PHYS_UNIT "Hz"
+    /end CHARACTERISTIC
+
+    /begin CHARACTERISTIC FusSigmaBaroSpin "TUNING - barometer noise used while the rotors spin (rotor wash, measured 2026-11-28: sd 0.64-0.73 m on the ground, 0.40-0.70 m airborne, 0.05 m in free air); replaces FusSigmaBaro in R. 0.6 default; 0, negative, NaN or infinite use 0.6"
+      VALUE 0x70030668 RL_FLOAT32 5 NO_COMPU_METHOD 0.01 5
+      PHYS_UNIT "m"
+    /end CHARACTERISTIC
+
+    /begin CHARACTERISTIC FusGnssAltSlew "TUNING - largest rate at which the GNSS altitude may move the vertical position (SWE1-FW-010); the barometer carries the short term. 0 switches the GNSS-altitude update off; NaN or absurd use 0.001"
+      VALUE 0x7003066C RL_FLOAT32 1 NO_COMPU_METHOD 0 1
+      PHYS_UNIT "m/s"
+    /end CHARACTERISTIC
+
+    /begin CHARACTERISTIC FusRotorOnRpm "TUNING - the rotors count as spinning above this rpm on any motor (selects FusSigmaBaroSpin); they count as stopped again only 3 s after every motor is at or below it. 0, negative, NaN or infinite use 2000"
+      VALUE 0x70030670 RL_FLOAT32 10000 NO_COMPU_METHOD 100 10000
+      PHYS_UNIT "rpm"
     /end CHARACTERISTIC
 
     /* ESC telemetry: Xcp_Esc @ 0x70030700 (see Measurements.h) */

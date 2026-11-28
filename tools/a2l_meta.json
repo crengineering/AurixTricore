@@ -1352,6 +1352,27 @@
       "lo": "0",
       "hi": "3"
     },
+    "sigmaBaroSpin": {
+      "name": "FusSigmaBaroSpin",
+      "desc": "TUNING - barometer noise used while the rotors spin (rotor wash, measured 2026-11-28: sd 0.64-0.73 m on the ground, 0.40-0.70 m airborne, 0.05 m in free air); replaces FusSigmaBaro in R. 0.6 default; 0, negative, NaN or infinite use 0.6",
+      "unit": "m",
+      "lo": "0.01",
+      "hi": "5"
+    },
+    "gnssAltSlewMps": {
+      "name": "FusGnssAltSlew",
+      "desc": "TUNING - largest rate at which the GNSS altitude may move the vertical position (SWE1-FW-010); the barometer carries the short term. 0 switches the GNSS-altitude update off; NaN or absurd use 0.001",
+      "unit": "m/s",
+      "lo": "0",
+      "hi": "1"
+    },
+    "rotorOnRpm": {
+      "name": "FusRotorOnRpm",
+      "desc": "TUNING - the rotors count as spinning above this rpm on any motor (selects FusSigmaBaroSpin); they count as stopped again only 3 s after every motor is at or below it. 0, negative, NaN or infinite use 2000",
+      "unit": "rpm",
+      "lo": "100",
+      "hi": "10000"
+    },
     "accLpfHz": {
       "name": "AccLpfHz",
       "desc": "TUNING - corner of the 2nd-order low-pass on the accelerometer behind the rpm notches, in front of the AHRS gate (ImuFilter.c). 15 = default; 0 (or outside 1..400) = off. Gyro is not low-passed",

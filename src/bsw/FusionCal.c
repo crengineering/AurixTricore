@@ -116,6 +116,10 @@ void FusionCal_init(void)
     g_fusionCal.notchEnable = FCAL_NOTCH_ENABLE;
     g_fusionCal.accLpfHz    = FCAL_ACC_LPF_HZ;
 
+    g_fusionCal.sigmaBaroSpin  = FCAL_SIGMA_BARO_SPIN;
+    g_fusionCal.gnssAltSlewMps = FCAL_GNSS_ALT_SLEW;
+    g_fusionCal.rotorOnRpm     = FCAL_ROTOR_ON_RPM;
+
     /* Magic last: a master polling for it sees a fully populated block or none
      * of it, never a half-written one. */
     g_fusionCal.magic = XCP_FUSIONCAL_MAGIC;

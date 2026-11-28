@@ -227,7 +227,10 @@ typedef char layout_assert_Xcp_FusionCal_magDeclDeg_offset[(offsetof(Xcp_FusionC
 typedef char layout_assert_Xcp_FusionCal_notchQ_offset[(offsetof(Xcp_FusionCal, notchQ) == 0x5Cu) ? 1 : -1];
 typedef char layout_assert_Xcp_FusionCal_notchEnable_offset[(offsetof(Xcp_FusionCal, notchEnable) == 0x60u) ? 1 : -1];
 typedef char layout_assert_Xcp_FusionCal_accLpfHz_offset[(offsetof(Xcp_FusionCal, accLpfHz) == 0x64u) ? 1 : -1];
-typedef char layout_assert_Xcp_FusionCal_sizeof[(sizeof(Xcp_FusionCal) == 0x68u) ? 1 : -1];
+typedef char layout_assert_Xcp_FusionCal_sigmaBaroSpin_offset[(offsetof(Xcp_FusionCal, sigmaBaroSpin) == 0x68u) ? 1 : -1];
+typedef char layout_assert_Xcp_FusionCal_gnssAltSlewMps_offset[(offsetof(Xcp_FusionCal, gnssAltSlewMps) == 0x6Cu) ? 1 : -1];
+typedef char layout_assert_Xcp_FusionCal_rotorOnRpm_offset[(offsetof(Xcp_FusionCal, rotorOnRpm) == 0x70u) ? 1 : -1];
+typedef char layout_assert_Xcp_FusionCal_sizeof[(sizeof(Xcp_FusionCal) == 0x74u) ? 1 : -1];
 
 /* Xcp_Esc (Measurements.h) */
 typedef char layout_assert_Xcp_Esc_magic_offset[(offsetof(Xcp_Esc, magic) == 0x0u) ? 1 : -1];

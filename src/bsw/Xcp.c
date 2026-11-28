@@ -107,11 +107,17 @@ static boolean xcpWriteAllowed(uint32 addr, uint32 len)
         allowed = TRUE;
     }
     else if ((addr >= (fusionCalAddr + 4u))
-             && ((addr + len) <= (fusionCalAddr + XCP_FUSIONCAL_SIZE)))
+             && ((addr + len) <= (fusionCalAddr + (uint32)sizeof(Xcp_FusionCal))))
     {
         /* Estimator tuning. RAM only, so the worst a bad write can do is spoil
          * the estimate until the next power cycle. The magic word at offset 0
-         * stays firmware-owned, hence the +4. */
+         * stays firmware-owned, hence the +4.
+         *
+         * Bounded on sizeof(Xcp_FusionCal), the TYPE, not on XCP_FUSIONCAL_SIZE
+         * (a hand-maintained claim that can drift from the struct) and not on
+         * sizeof(g_fusionCal) (TASKING flags sizeof of a volatile operand with
+         * W515). FusionCal.h asserts that the struct fits its 256-byte slot.
+         * Ported from feat/nav-filter-strand b80c914 / 6fa5cfc / 810f776. */
         allowed = TRUE;
     }
     else if ((addr >= (gpioAddr + XCP_GPIO_STATE_OFFSET))
