@@ -67,7 +67,7 @@ static void anchorBaro(FusionValues *f, float altM, int n)
     for (i = 0; i < n; ++i)
     {
         Fusion_setBaroAlt(altM, TRUE);
-        Fusion_update(f, ZERO3, DT, TRUE);
+        Fusion_update(f, ZERO3, DT, TRUE, FALSE);
     }
 }
 
@@ -92,7 +92,7 @@ void test_variance_never_negative_or_nan_under_random_drive(void)
                            600.0f + rngN(&r), 0.1f, 0.0f, 2.4f,
                            (uint32)i, TRUE);
         }
-        Fusion_update(&f, acc, rngF(&r, 0.001f, 0.02f), TRUE);
+        Fusion_update(&f, acc, rngF(&r, 0.001f, 0.02f), TRUE, FALSE);
 
         if ((i % 1000) == 0)
         {
@@ -115,7 +115,7 @@ void test_predict_does_not_decrease_variance(void)
     int i;
     for (i = 0; i < 4000; ++i)              /* predict only from here on */
     {
-        Fusion_update(&f, ZERO3, DT, TRUE);
+        Fusion_update(&f, ZERO3, DT, TRUE, FALSE);
         char msg[200];
         (void)snprintf(msg, sizeof msg,
             "predict step %d shrank a variance: p00 %.9g -> %.9g, pNN %.9g -> %.9g",
@@ -148,12 +148,12 @@ void test_measurement_update_does_not_increase_variance(void)
 
     FusionCal_init(); Fusion_init();
     anchorBaro(&a, 600.0f, prefix);
-    Fusion_update(&a, ZERO3, DT, TRUE);                 /* predict only */
+    Fusion_update(&a, ZERO3, DT, TRUE, FALSE);                 /* predict only */
 
     FusionCal_init(); Fusion_init();
     anchorBaro(&b, 600.0f, prefix);
     Fusion_setBaroAlt(600.0f, TRUE);
-    Fusion_update(&b, ZERO3, DT, TRUE);                 /* predict + correct */
+    Fusion_update(&b, ZERO3, DT, TRUE, FALSE);                 /* predict + correct */
 
     char msg[200];
     (void)snprintf(msg, sizeof msg,
@@ -186,7 +186,7 @@ void test_process_noise_zero_is_exact_free_integration(void)
 
     const int n = 2000;                     /* 10 s at 200 Hz */
     int i;
-    for (i = 0; i < n; ++i) { Fusion_update(&f, acc, DT, TRUE); }
+    for (i = 0; i < n; ++i) { Fusion_update(&f, acc, DT, TRUE, FALSE); }
 
     const float T = (float)n * DT;
     char msg[200];
@@ -228,7 +228,7 @@ void test_process_noise_psd_growth_is_rate_invariant(void)
 
         for (k = 0; k < steps; k++)
         {
-            Fusion_update(&f, ZERO3, dts[r], TRUE);
+            Fusion_update(&f, ZERO3, dts[r], TRUE, FALSE);
         }
         p00[r] = f.p00;
 
@@ -270,7 +270,7 @@ void test_baro_noise_to_zero_snaps_the_measured_combination(void)
     g_fusionCal.gateMinM    = 1e6f;
 
     Fusion_setBaroAlt(600.5f, TRUE);
-    Fusion_update(&f, ZERO3, DT, TRUE);
+    Fusion_update(&f, ZERO3, DT, TRUE, FALSE);
 
     /* baro counts UP, d counts DOWN, and 600.0 anchored the origin:
      * a rise of 0.5 m is d + measBias = -0.5 m. */
@@ -301,7 +301,7 @@ void test_gnss_noise_to_zero_snaps_position_and_variance(void)
             itow += 100u;
         }
         Fusion_setBaroAlt(600.0f, TRUE);
-        Fusion_update(&f, ZERO3, DT, TRUE);
+        Fusion_update(&f, ZERO3, DT, TRUE, FALSE);
     }
     TEST_ASSERT_EQUAL_UINT8_MESSAGE(1u, f.originSet, "no origin after 10 clean fixes");
     TEST_ASSERT_EQUAL_UINT8_MESSAGE(1u, f.horizontalOk, "horizontalOk never set");
@@ -309,7 +309,7 @@ void test_gnss_noise_to_zero_snaps_position_and_variance(void)
     g_fusionCal.gnssPosRScale = 1e-8f;      /* R -> 0 */
     g_fusionCal.gateSigmaSq   = 1e12f;
     Fusion_setGnss(lat0 + 899, lon0, 600.0f, 0.0f, 0.0f, 2.4f, itow, TRUE);
-    Fusion_update(&f, ZERO3, DT, TRUE);
+    Fusion_update(&f, ZERO3, DT, TRUE, FALSE);
 
     char msg[240];
     (void)snprintf(msg, sizeof msg,
@@ -363,7 +363,7 @@ static void baroOnlyTenMinutes(FusionValues *f)
     {
         const float drift = 0.19f * ((float)i * DT) / 60.0f;
         Fusion_setBaroAlt(600.0f + drift + rngN(&r) * 0.0197f, TRUE);
-        Fusion_update(f, ZERO3, DT, TRUE);
+        Fusion_update(f, ZERO3, DT, TRUE, FALSE);
     }
 }
 
@@ -413,7 +413,7 @@ void test_horizontal_bias_states_stay_put_without_gnss(void)
      * accel bias estimates must not wander away from their initial value. */
     FusionValues f; memset(&f, 0, sizeof f);
     int i;
-    for (i = 0; i < 40000; ++i) { Fusion_update(&f, ZERO3, DT, TRUE); }
+    for (i = 0; i < 40000; ++i) { Fusion_update(&f, ZERO3, DT, TRUE, FALSE); }
     assertFusionSane(&f, "200 s, no GNSS");
     TEST_ASSERT_FLOAT_WITHIN_MESSAGE(1e-6f, 0.0f, f.accBiasN, "accBiasN drifted with no measurement");
     TEST_ASSERT_FLOAT_WITHIN_MESSAGE(1e-6f, 0.0f, f.accBiasE, "accBiasE drifted with no measurement");
@@ -450,7 +450,7 @@ void test_absurd_inputs_do_not_produce_nan(void)
                     Fusion_setGnss(482000000, 116000000, alts[z], amps[a], 0.0f,
                                    (amps[a] < 0.0f) ? -amps[a] : amps[a],
                                    (uint32)(1000 + k), TRUE);
-                    Fusion_update(&f, acc, dts[d], TRUE);
+                    Fusion_update(&f, acc, dts[d], TRUE, FALSE);
                 }
                 char what[128];
                 (void)snprintf(what, sizeof what, "acc=%g dt=%g alt=%g",
@@ -500,7 +500,7 @@ void test_nan_from_outside_does_not_propagate(void)
             for (k = 0; k < 2000; ++k)
             {
                 Fusion_setBaroAlt(600.0f + 0.01f * (float)(k % 5), TRUE);
-                Fusion_update(&f, ZERO3, DT, TRUE);
+                Fusion_update(&f, ZERO3, DT, TRUE, FALSE);
             }
 
             const float32 out[] = { f.a_d, f.a_v_d, f.accBiasD, f.baroBias, f.innov,
@@ -546,7 +546,7 @@ void test_nan_measurements_do_not_freeze_the_filter(void)
     for (i = 0; i < 2000; ++i)
     {
         Fusion_setBaroAlt(NAN, TRUE);
-        Fusion_update(&f, ZERO3, DT, TRUE);
+        Fusion_update(&f, ZERO3, DT, TRUE, FALSE);
     }
     assertFusionSane(&f, "2000 NaN barometer samples");
 
@@ -582,7 +582,7 @@ static void corruptBurstThenClean(FusionValues *f, uint32 *rejDuringClean)
     for (i = 0; i < 6000; ++i)
     {
         Fusion_setBaroAlt(600.0f + rngN(&r) * 500.0f, TRUE);
-        Fusion_update(f, ZERO3, DT, TRUE);
+        Fusion_update(f, ZERO3, DT, TRUE, FALSE);
     }
     const uint32 rejBefore = f->rejects;
     anchorBaro(f, 600.0f, 24000);
@@ -660,7 +660,7 @@ void test_invalid_update_freezes_the_estimate(void)
 
     const float32 acc[3] = { 3.0f, -3.0f, 5.0f };
     int i;
-    for (i = 0; i < 1000; ++i) { Fusion_update(&f, acc, DT, FALSE); }
+    for (i = 0; i < 1000; ++i) { Fusion_update(&f, acc, DT, FALSE, FALSE); }
 
     TEST_ASSERT_EQUAL_FLOAT_MESSAGE(d0, f.a_d,   "d moved while valid == FALSE");
     TEST_ASSERT_EQUAL_FLOAT_MESSAGE(v0, f.a_v_d, "v_d moved while valid == FALSE");
@@ -689,12 +689,12 @@ void test_gate_does_not_fire_on_a_30cm_hand_movement(void)
         const float s = (float)i / 200.0f;
         const float h = 0.30f * (0.5f - 0.5f * cosf((float)M_PI * s));   /* raised cosine */
         Fusion_setBaroAlt(600.0f + h + rngN(&r) * 0.0197f, TRUE);
-        Fusion_update(&f, ZERO3, DT, TRUE);
+        Fusion_update(&f, ZERO3, DT, TRUE, FALSE);
     }
     for (i = 0; i < 1000; ++i)
     {
         Fusion_setBaroAlt(600.30f + rngN(&r) * 0.0197f, TRUE);
-        Fusion_update(&f, ZERO3, DT, TRUE);
+        Fusion_update(&f, ZERO3, DT, TRUE, FALSE);
     }
     assertFusionSane(&f, "30 cm lift");
 

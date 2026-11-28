@@ -101,7 +101,7 @@ static void simTick(FusionValues *f, const Scene *sc)
         {
             acc[2] = sc->accBias + (sc->accSigma * rngN(&s_rng));
         }
-        Fusion_update(f, acc, DT, TRUE);
+        Fusion_update(f, acc, DT, TRUE, FALSE);
     }
     s_altTrue += sc->climbRate * DT;
     s_tick++;
@@ -276,7 +276,7 @@ void test_b_gnss_altitude_does_not_zero_the_baro_reject_run(void)
     /* A fix and no new barometer sample: nothing else can touch rejectRun. */
     s_iTow += 100u;
     Fusion_setGnss(480000000, 110000000, ALT0, 0.0f, 0.0f, 1.5f, s_iTow, TRUE);
-    Fusion_update(&f, ZERO3, DT, TRUE);
+    Fusion_update(&f, ZERO3, DT, TRUE, FALSE);
 
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(gnssBefore + 1u, f.gnssUpdates, "the fix was not fused");
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(7u, s_chD.rejectRun,
@@ -296,7 +296,7 @@ void test_b_gnss_velocity_does_not_zero_the_position_reject_run(void)
     {
         s_iTow += 100u;
         Fusion_setGnss(480009000, 110000000, ALT0, 0.0f, 0.0f, 1.5f, s_iTow, TRUE);
-        Fusion_update(&f, ZERO3, DT, TRUE);
+        Fusion_update(&f, ZERO3, DT, TRUE, FALSE);
         TEST_ASSERT_EQUAL_UINT32_MESSAGE(i, s_chN.rejectRun,
             "the horizontal position reject run was not counted across accepted velocity updates");
     }
@@ -533,7 +533,7 @@ void test_h_vertical_reject_does_not_inflate_the_covariance(void)
     for (i = 0u; i < 8u; i++)
     {
         Fusion_setBaroAlt(ALT0 + 5.0f, TRUE);
-        Fusion_update(&f, ZERO3, DT, TRUE);
+        Fusion_update(&f, ZERO3, DT, TRUE, FALSE);
     }
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(8u, f.rejects, "the 5 m samples were not rejected");
     TEST_ASSERT_TRUE_MESSAGE(s_chD.p[FS_POS][FS_POS] < (1.5f * p00Before),
@@ -548,7 +548,7 @@ void test_h_clamp_holds_the_largest_of_all_four_variances(void)
 
     settle(&f, &sc);
     s_chD.p[FS_ACCB][FS_ACCB] = 5.0e6f;         /* a bias variance running away */
-    Fusion_update(&f, ZERO3, DT, TRUE);
+    Fusion_update(&f, ZERO3, DT, TRUE, FALSE);
 
     worst = fusion_chanWorstVar(&s_chD);
     TEST_ASSERT_TRUE_MESSAGE(worst <= (FUSION_P_MAX * 1.0001f), "p22 above FUSION_P_MAX was not clamped");
@@ -556,7 +556,7 @@ void test_h_clamp_holds_the_largest_of_all_four_variances(void)
     TEST_ASSERT_TRUE(chDPositiveDefinite() != 0);
 
     s_chD.p[FS_MEASB][FS_MEASB] = 5.0e6f;
-    Fusion_update(&f, ZERO3, DT, TRUE);
+    Fusion_update(&f, ZERO3, DT, TRUE, FALSE);
     TEST_ASSERT_TRUE_MESSAGE(fusion_chanWorstVar(&s_chD) <= (FUSION_P_MAX * 1.0001f),
                              "p33 above FUSION_P_MAX was not clamped");
     TEST_ASSERT_EQUAL_UINT32(0u, f.covResets);
@@ -687,7 +687,7 @@ void test_e_not_anchored_sets_bit0(void)
 {
     FusionValues f; memset(&f, 0, sizeof f);
 
-    Fusion_update(&f, ZERO3, DT, TRUE);
+    Fusion_update(&f, ZERO3, DT, TRUE, FALSE);
     TEST_ASSERT_EQUAL_UINT8(0u, f.verticalOk);
     TEST_ASSERT_EQUAL_UINT8(VF_NOT_ANCHORED, f.vertFault);
 }
@@ -712,7 +712,7 @@ void test_e_position_variance_above_gate_sets_exactly_bit2(void)
 
     settle(&f, &sc);
     s_chD.p[FS_POS][FS_POS] = (gm * gm) * 1.5f;
-    Fusion_update(&f, ZERO3, DT, TRUE);         /* no new sample: P is not shrunk */
+    Fusion_update(&f, ZERO3, DT, TRUE, FALSE);         /* no new sample: P is not shrunk */
     TEST_ASSERT_EQUAL_UINT8(0u, f.verticalOk);
     TEST_ASSERT_EQUAL_UINT8(VF_POS_VAR, f.vertFault);
 
@@ -732,13 +732,13 @@ void test_e_baro_reject_run_sets_exactly_bit3(void)
     for (i = 0u; i < 9u; i++)                   /* 9 rejects: still fine */
     {
         Fusion_setBaroAlt(ALT0 + 5.0f, TRUE);
-        Fusion_update(&f, ZERO3, DT, TRUE);
+        Fusion_update(&f, ZERO3, DT, TRUE, FALSE);
     }
     TEST_ASSERT_EQUAL_UINT8_MESSAGE(1u, f.verticalOk, "9 rejected samples already dropped verticalOk");
     TEST_ASSERT_EQUAL_UINT32(0u, f.resets);
 
     Fusion_setBaroAlt(ALT0 + 5.0f, TRUE);       /* the 10th */
-    Fusion_update(&f, ZERO3, DT, TRUE);
+    Fusion_update(&f, ZERO3, DT, TRUE, FALSE);
     TEST_ASSERT_EQUAL_UINT8(0u, f.verticalOk);
     TEST_ASSERT_EQUAL_UINT8(VF_BARO_RUN, f.vertFault);
     TEST_ASSERT_EQUAL_UINT32(0u, f.resets);     /* re-acquisition only at 25 */
@@ -753,12 +753,12 @@ void test_e_velocity_breach_reacquires_and_sets_exactly_bit4(void)
 
     /* inside the limit: left alone */
     s_chD.x[FS_VEL] = 4.9f;
-    Fusion_update(&f, ZERO3, DT, TRUE);
+    Fusion_update(&f, ZERO3, DT, TRUE, FALSE);
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, f.resets, "4.9 m/s re-acquired");
     TEST_ASSERT_EQUAL_UINT8(1u, f.verticalOk);
 
     s_chD.x[FS_VEL] = 5.5f;
-    Fusion_update(&f, ZERO3, DT, TRUE);
+    Fusion_update(&f, ZERO3, DT, TRUE, FALSE);
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(1u, f.resets, "5.5 m/s was not re-acquired");
     TEST_ASSERT_EQUAL_FLOAT(0.0f, f.a_v_d);
     TEST_ASSERT_EQUAL_UINT8(0u, f.verticalOk);
@@ -767,7 +767,7 @@ void test_e_velocity_breach_reacquires_and_sets_exactly_bit4(void)
     /* the limit is a calibration value, read every tick */
     g_fusionCal.velDMax = 50.0f;                /* top of the accepted range */
     s_chD.x[FS_VEL] = 40.0f;
-    Fusion_update(&f, ZERO3, DT, TRUE);
+    Fusion_update(&f, ZERO3, DT, TRUE, FALSE);
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(1u, f.resets, "velDMax cal value ignored");
 }
 
@@ -778,13 +778,13 @@ void test_e_accel_bias_sets_exactly_bit5(void)
 
     settle(&f, &sc);
     s_chD.x[FS_ACCB] = 0.6f;
-    Fusion_update(&f, ZERO3, DT, TRUE);
+    Fusion_update(&f, ZERO3, DT, TRUE, FALSE);
     TEST_ASSERT_EQUAL_UINT8(0u, f.verticalOk);
     TEST_ASSERT_EQUAL_UINT8(VF_ACC_BIAS, f.vertFault);
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, f.resets, "bias breach must not re-acquire");
 
     s_chD.x[FS_ACCB] = -0.6f;                    /* sign does not matter */
-    Fusion_update(&f, ZERO3, DT, TRUE);
+    Fusion_update(&f, ZERO3, DT, TRUE, FALSE);
     TEST_ASSERT_EQUAL_UINT8(VF_ACC_BIAS, f.vertFault);
 }
 
@@ -804,10 +804,10 @@ void test_e_nan_limits_fall_back_to_defaults(void)
     g_fusionCal.velDMax     = NAN;
     g_fusionCal.accBiasDMax = NAN;
     s_chD.x[FS_VEL] = 6.0f;
-    Fusion_update(&f, ZERO3, DT, TRUE);
+    Fusion_update(&f, ZERO3, DT, TRUE, FALSE);
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(1u, f.resets, "NaN velDMax disabled the check");
     s_chD.x[FS_ACCB] = 0.6f;
-    Fusion_update(&f, ZERO3, DT, TRUE);
+    Fusion_update(&f, ZERO3, DT, TRUE, FALSE);
     TEST_ASSERT_TRUE_MESSAGE((f.vertFault & VF_ACC_BIAS) != 0u, "NaN accBiasDMax disabled the check");
 }
 
@@ -1088,7 +1088,7 @@ void test_r_anchoring_requires_a_barometer_sample(void)
                 s_iTow += 100u;
                 Fusion_setGnss(480000000, 110000000, ALT0, 0.0f, 0.0f, 1.5f, s_iTow, TRUE);
             }
-            Fusion_update(&f, ZERO3, DT, TRUE);
+            Fusion_update(&f, ZERO3, DT, TRUE, FALSE);
         }
     }
     TEST_ASSERT_TRUE_MESSAGE(f.gnssUpdates > 0u, "the fixes were not fused");
@@ -1196,9 +1196,9 @@ void test_r_invalid_ticks_drop_vertical_ok_after_0p2s(void)
     uint32 i;
 
     settle(&f, &sc);
-    for (i = 0u; i < 150u; i++) { Fusion_update(&f, ZERO3, DT, FALSE); }
+    for (i = 0u; i < 150u; i++) { Fusion_update(&f, ZERO3, DT, FALSE, FALSE); }
     TEST_ASSERT_EQUAL_UINT8_MESSAGE(1u, f.verticalOk, "dropped before 0.2 s");
-    for (i = 0u; i < 100u; i++) { Fusion_update(&f, ZERO3, DT, FALSE); }
+    for (i = 0u; i < 100u; i++) { Fusion_update(&f, ZERO3, DT, FALSE, FALSE); }
     TEST_ASSERT_EQUAL_UINT8(0u, f.verticalOk);
     TEST_ASSERT_EQUAL_UINT8(0x40u, f.vertFault);
 
@@ -1210,7 +1210,7 @@ void test_r_invalid_ticks_drop_vertical_ok_after_0p2s(void)
     TEST_ASSERT_EQUAL_UINT8(0u, f.vertFault);
 
     /* one corrupt interval is not an outage */
-    Fusion_update(&f, ZERO3, 100.0f, FALSE);
+    Fusion_update(&f, ZERO3, 100.0f, FALSE, FALSE);
     TEST_ASSERT_EQUAL_UINT8(1u, f.verticalOk);
 }
 

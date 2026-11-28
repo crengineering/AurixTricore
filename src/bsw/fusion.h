@@ -132,10 +132,14 @@ void Fusion_init(void);
  *  \param accNed  acceleration in NED with gravity removed [m/s^2], from
  *                 Ahrs_Values.accNed
  *  \param dt      measured time since the previous call [s]
+ *  \param rotorsOn TRUE while the rotors are spinning (NavTask_rotorsOn): the
+ *                 barometer is then fused with its rotor-wash noise
+ *                 (FusionCal sigmaBaroSpin) instead of sigmaBaro
  *  \param valid   FALSE when the IMU read failed or the attitude is not yet
  *                 usable — the estimate is frozen rather than integrating a
  *                 stale sample */
-void Fusion_update(FusionValues *fusion, const float32 accNed[3], float32 dt, boolean valid);
+void Fusion_update(FusionValues *fusion, const float32 accNed[3], float32 dt, boolean valid,
+                   boolean rotorsOn);
 
 /** Latch a barometric altitude for the next Fusion_update() to consume.
  *  \param altM   altitude above the NVM sea-level reference [m], positive UP

@@ -310,6 +310,7 @@ static uint32 s_covResets;
  * the current fault episode began; s_vertCleanS is the time since the last one. */
 static uint8   s_vertEvents;
 static float32 s_vertSettleS;   /* remaining settling time after a re-acquisition [s] */
+static boolean s_rotorsOn;     /* rotors spinning, latched at the entry of Fusion_update */
 static float32 s_invalidS;      /* time spent in invalid ticks since the last valid one [s] */
 static uint8   s_vertReasons;
 static float32 s_vertCleanS;
@@ -992,6 +993,7 @@ void Fusion_init(void)
     s_vertEvents      = 0u;
     s_vertSettleS     = 0.0f;
     s_invalidS        = 0.0f;
+    s_rotorsOn        = FALSE;
     s_vertReasons     = FUSION_VF_NOT_ANCHORED;
     s_vertCleanS      = 0.0f;
 
@@ -1553,8 +1555,11 @@ static void fusion_vertStatus(float32 dt)
     s_navState.vertFault  = s_vertReasons;
 }
 
-void Fusion_update(FusionValues *fusion, const float32 accNed[3], float32 dt, boolean valid)
+void Fusion_update(FusionValues *fusion, const float32 accNed[3], float32 dt, boolean valid,
+                   boolean rotorsOn)
 {
+    s_rotorsOn = rotorsOn;
+
     if ((valid != FALSE) && (dt > FUSION_DT_MIN) && (dt < FUSION_DT_MAX)
         && (fusion_usable(accNed[0], FUSION_INPUT_MAX) != FALSE)
         && (fusion_usable(accNed[1], FUSION_INPUT_MAX) != FALSE)
