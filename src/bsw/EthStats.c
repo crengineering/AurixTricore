@@ -129,3 +129,12 @@ uint32 EthStats_getBytesPerSec(void)
 {
     return s_bytesPerSec;
 }
+
+/* Defined in Libraries/Ethernet/lwip/port/src/netif.c (low_level_output). That
+ * file has no header of its own for it; this is the one declaration. */
+extern volatile uint32 g_netifTxDrops;
+
+uint32 EthStats_getTxDrops(void)
+{
+    return g_netifTxDrops;
+}

@@ -354,7 +354,7 @@ PREAMBLE = """\
  *   Xcp_FusionCal (estimator tuning)  0x{fcal_addr:08X}, {fcal_size} bytes, FusionCal.h
  *   Xcp_Esc   (ESC telemetry)         0x{esc_addr:08X}, {esc_size} bytes, Measurements.h
  * Transport: XCP on UDP/IP, port 5555, station 192.168.0.10.
- * DAQ: dynamic, 1 list, event channel 0 = 100 ms task.
+ * DAQ: dynamic, 1 list, event channel 0 = 10 ms task.
  */
 ASAP2_VERSION 1 61
 
@@ -405,7 +405,7 @@ ASAP2_VERSION 1 61
         GRANULARITY_ODT_ENTRY_SIZE_DAQ_BYTE
         63                      /* MAX_ODT_ENTRY_SIZE_DAQ                 */
         NO_OVERLOAD_INDICATION
-        /begin EVENT "Task100ms" "100ms" 0x0000 DAQ 0xFF 100 6 0x00
+        /begin EVENT "Task10ms" "10ms" 0x0000 DAQ 0xFF 10 6 0x00
         /end EVENT
       /end DAQ
       /begin XCP_ON_UDP_IP

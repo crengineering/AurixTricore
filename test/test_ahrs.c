@@ -134,7 +134,7 @@ void test_rotation_preserves_magnitude(void)
 
         float32 vned[3] = { rngN(&r) * 30.0f, rngN(&r) * 30.0f, rngN(&r) * 30.0f };
         float32 vbody[3];
-        Ahrs_nedToBody(vned, vbody);
+        Ahrs_nedToBody(v.q, vned, vbody);
 
         const float a = norm3(vned), b = norm3(vbody);
         char msg[160];
@@ -163,7 +163,7 @@ void test_body_ned_round_trip(void)
         float32 vbody[3] = { rngN(&r) * 10.0f, rngN(&r) * 10.0f, rngN(&r) * 10.0f };
         float32 vned[3], back[3];
         mat3vec(R, vbody, vned);
-        Ahrs_nedToBody(vned, back);
+        Ahrs_nedToBody(v.q, vned, back);
 
         char msg[200];
         (void)snprintf(msg, sizeof msg, "step %d: [%g %g %g] -> [%g %g %g]",
@@ -224,7 +224,7 @@ static void measureAccColumn(int k, float col[3])
 
     const float32 up[3] = { 0.0f, 0.0f, -1.0f };
     float32 b[3];
-    Ahrs_nedToBody(up, b);
+    Ahrs_nedToBody(v.q, up, b);
     const float n = norm3(b);
     col[0] = b[0] / n; col[1] = b[1] / n; col[2] = b[2] / n;
 }
@@ -1117,7 +1117,7 @@ void test_b0_regression_delta_s_fbi_after_60s_roll90_with_20deg_mag_error(void)
          * would); at roll 90 body != NED, so project through the CURRENT
          * attitude (Ahrs_nedToBody, public) rather than assuming body
          * north == NED north the way the level-attitude test above could. */
-        Ahrs_nedToBody(fieldNed, magBody);
+        Ahrs_nedToBody(v.q, fieldNed, magBody);
         mountInverse(M, magBody, magS);
         Ahrs_setMag(magS, TRUE);
 
@@ -1195,7 +1195,7 @@ void test_b1_mag_correction_is_pure_yaw_at_every_attitude(void)
         bringUp(&v, accSensor);         /* yaw anchors at 0 (no mag set yet) */
         memcpy(bias0, v.gyroBias, sizeof bias0);
 
-        Ahrs_nedToBody((const float32[3]){ 0.0f, 0.0f, 1.0f }, dB);
+        Ahrs_nedToBody(v.q, (const float32[3]){ 0.0f, 0.0f, 1.0f }, dB);
 
         /* A 20deg heading-error field, referenced to the CURRENT (correct)
          * attitude -- same technique as task 0's roll-90 test. */
@@ -1207,7 +1207,7 @@ void test_b1_mag_correction_is_pure_yaw_at_every_attitude(void)
             float32 magBody[3];
             float32 magS[3];
 
-            Ahrs_nedToBody(fieldNed, magBody);
+            Ahrs_nedToBody(v.q, fieldNed, magBody);
             mountInverse(M, magBody, magS);
             Ahrs_setMag(magS, TRUE);
         }
@@ -1463,7 +1463,7 @@ void test_b2_mag_error_at_roll90_no_longer_moves_body_bias(void)
         float32 magS[3];
 
         mat3Tvec(M, accBody90, accS);
-        Ahrs_nedToBody(fieldNed, magBody);
+        Ahrs_nedToBody(v.q, fieldNed, magBody);
         mountInverse(M, magBody, magS);
         Ahrs_setMag(magS, TRUE);
 
@@ -1549,7 +1549,7 @@ void test_b2_return_to_level_after_mag_error_settles_within_2s(void)
         float32 magS[3];
 
         mat3Tvec(M, accBody90, accS);
-        Ahrs_nedToBody(fieldNed, magBody);
+        Ahrs_nedToBody(v.q, fieldNed, magBody);
         mountInverse(M, magBody, magS);
         Ahrs_setMag(magS, TRUE);
 

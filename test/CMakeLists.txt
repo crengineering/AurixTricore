@@ -263,6 +263,12 @@ there. IMPORTANT: SharedRam.c is NOT listed as a source below -- it is
 already compiled once into `estimator` (below); listing it again here would
 link two definitions of g_coreStats et al. into the same executable.
 ]]
+add_executable(test_housekeeping
+    test_housekeeping.c
+)
+target_link_libraries(test_housekeeping PRIVATE unity test_common)
+add_test(NAME housekeeping COMMAND test_housekeeping)
+
 add_executable(test_navtask
     test_navtask.c
     ${BSW}/NavState.c

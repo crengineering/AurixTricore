@@ -120,9 +120,15 @@ void Ahrs_update(Ahrs_Values *out, const float32 acc[3], const float32 gyro[3],
  *  same quaternion and the same tested code the filter runs on, rather than a
  *  second copy that can drift out of agreement with it.
  *
+ *  The quaternion is a PARAMETER, not the estimator's live state: callers on
+ *  another core pass the q of the snapshot they hold (Ahrs_Values.q), so the
+ *  rotation matches the attitude published with it and no cross-core read of
+ *  the filter's own quaternion happens. v_body = transpose(R(q)) * v_ned.
+ *
+ *  \param q      attitude quaternion [w, x, y, z], body to NED
  *  \param vNed   input vector in NED
  *  \param vBody  receives the same vector in body axes (may not alias vNed) */
-void Ahrs_nedToBody(const float32 vNed[3], float32 vBody[3]);
+void Ahrs_nedToBody(const float32 q[4], const float32 vNed[3], float32 vBody[3]);
 
 /** Latch a magnetometer sample for the next Ahrs_update() to consume.
  *  Hard-iron correction and the mounting transform happen here.

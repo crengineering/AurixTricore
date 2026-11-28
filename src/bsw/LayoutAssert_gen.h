@@ -99,7 +99,8 @@ typedef char layout_assert_Xcp_Data_fusionInnov_offset[(offsetof(Xcp_Data, fusio
 typedef char layout_assert_Xcp_Data_fusionP00_offset[(offsetof(Xcp_Data, fusionP00) == 0xECu) ? 1 : -1];
 typedef char layout_assert_Xcp_Data_fusionRejects_offset[(offsetof(Xcp_Data, fusionRejects) == 0xF0u) ? 1 : -1];
 typedef char layout_assert_Xcp_Data_fusionResets_offset[(offsetof(Xcp_Data, fusionResets) == 0xF4u) ? 1 : -1];
-typedef char layout_assert_Xcp_Data_sizeof[(sizeof(Xcp_Data) == 0xF8u) ? 1 : -1];
+typedef char layout_assert_Xcp_Data_ethTxDrops_offset[(offsetof(Xcp_Data, ethTxDrops) == 0xF8u) ? 1 : -1];
+typedef char layout_assert_Xcp_Data_sizeof[(sizeof(Xcp_Data) == 0xFCu) ? 1 : -1];
 
 /* Xcp_Cal (Diagnostics.h) */
 typedef char layout_assert_Xcp_Cal_magic_offset[(offsetof(Xcp_Cal, magic) == 0x0u) ? 1 : -1];

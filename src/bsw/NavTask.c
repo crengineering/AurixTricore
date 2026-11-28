@@ -583,7 +583,7 @@ void NavTask_step(void)
                 s_imuLivenessAccum += sampleLiveness;
             }
 
-            /* Publish for Housekeeping_100ms to pick up (NavState_get) and
+            /* Publish for Housekeeping_10ms to pick up (NavState_get) and
              * forward to XCP. Runs on every dispatch that reaches this branch
              * (~1014 Hz in normal operation, up to 2 kHz only in the
              * timed-out fallback) -- cheap (§2.4/§3.7, ~3.9 us), so there is

@@ -216,6 +216,13 @@
       "lo": "0",
       "hi": "1000"
     },
+    "ethTxDrops": {
+      "name": "EthTxDrops",
+      "desc": "frames dropped since boot because the Ethernet MAC had no transmit descriptor free in time (bounded wait in the lwIP port). 0 on a healthy link; counts while the link is gone and something still sends",
+      "unit": "-",
+      "lo": "0",
+      "hi": "4294967295"
+    },
     "magPresent": {
       "name": "MagPresent",
       "desc": "1 if the MMC5983MA answered at init, else 0",

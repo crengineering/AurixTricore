@@ -40,7 +40,7 @@
 #define XCP_CMD_ALLOC_ODT           0xD4u
 #define XCP_CMD_ALLOC_ODT_ENTRY     0xD3u
 
-/* static DAQ resources: one list on event channel 0 (the 100 ms task) */
+/* static DAQ resources: one list on event channel 0 (Task_XcpDaq, 10 ms) */
 /* One ODT per contiguous sub-block of Xcp_Data. The GUI currently uses four
  * (core+baro / IMU / attitude / core-load+Ethernet) and had exactly filled the
  * previous limit of 4, so the next signal group would have had no room. Eight
@@ -174,10 +174,13 @@ static void xcpDaqFree(void)
     }
 }
 
-/* Send one XCP packet with the 4-byte Ethernet transport header in front */
-static void xcpSend(const ip_addr_t *addr, u16_t port, const uint8 *packet, uint16 len)
+/* Send one XCP packet with the 4-byte Ethernet transport header in front.
+ * Returns FALSE if the packet did not go out (no pbuf, no route, or the
+ * Ethernet driver had no transmit descriptor free in time). */
+static boolean xcpSend(const ip_addr_t *addr, u16_t port, const uint8 *packet, uint16 len)
 {
-    struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, (u16_t)(len + 4u), PBUF_RAM);
+    boolean      sent = FALSE;
+    struct pbuf *p    = pbuf_alloc(PBUF_TRANSPORT, (u16_t)(len + 4u), PBUF_RAM);
 
     if (p != NULL)
     {
@@ -189,15 +192,19 @@ static void xcpSend(const ip_addr_t *addr, u16_t port, const uint8 *packet, uint
         s_resCtr++;
         memcpy(&d[4], packet, len);
 
-        udp_sendto(s_xcpPcb, p, addr, port);
-        pbuf_free(p);
+        const err_t err = udp_sendto(s_xcpPcb, p, addr, port);
+
+        sent = (err == (err_t)ERR_OK) ? TRUE : FALSE;
+        (void)pbuf_free(p);
     }
+
+    return sent;
 }
 
 static void xcpSendError(const ip_addr_t *addr, u16_t port, uint8 errCode)
 {
     uint8 resp[2] = { XCP_PID_ERR, errCode };
-    xcpSend(addr, port, resp, 2u);
+    (void)xcpSend(addr, port, resp, 2u);
 }
 
 static void xcpRecv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
@@ -249,14 +256,14 @@ static void xcpRecv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
             resp[5] = (uint8)(XCP_MAX_DTO >> 8);
             resp[6] = 0x01u;                    /* protocol layer version       */
             resp[7] = 0x01u;                    /* transport layer version      */
-            xcpSend(addr, port, resp, 8u);
+            (void)xcpSend(addr, port, resp, 8u);
             break;
 
         case XCP_CMD_DISCONNECT:
             s_connected = FALSE;
             xcpDaqFree();
             resp[0] = XCP_PID_RES;
-            xcpSend(addr, port, resp, 1u);
+            (void)xcpSend(addr, port, resp, 1u);
             break;
 
         case XCP_CMD_GET_STATUS:
@@ -266,7 +273,7 @@ static void xcpRecv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
             resp[3] = 0x00u;                    /* reserved                     */
             resp[4] = 0x00u;                    /* session config id (2 bytes)  */
             resp[5] = 0x00u;
-            xcpSend(addr, port, resp, 6u);
+            (void)xcpSend(addr, port, resp, 6u);
             break;
 
         case XCP_CMD_SYNCH:
@@ -282,7 +289,7 @@ static void xcpRecv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
             resp[5] = 0x00u;                    /* MIN_ST                       */
             resp[6] = 0x00u;                    /* QUEUE_SIZE                   */
             resp[7] = 0x10u;                    /* XCP driver version 1.0       */
-            xcpSend(addr, port, resp, 8u);
+            (void)xcpSend(addr, port, resp, 8u);
             break;
 
         case XCP_CMD_GET_ID:                    /* ident readable via UPLOAD    */
@@ -297,7 +304,7 @@ static void xcpRecv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
             resp[5] = (uint8)((identLen >> 8) & 0xFFu);
             resp[6] = (uint8)((identLen >> 16) & 0xFFu);
             resp[7] = (uint8)((identLen >> 24) & 0xFFu);
-            xcpSend(addr, port, resp, 8u);
+            (void)xcpSend(addr, port, resp, 8u);
             break;
         }
 
@@ -312,7 +319,7 @@ static void xcpRecv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
                               | ((uint32)cmd[6] << 16)
                               | ((uint32)cmd[7] << 24));
             resp[0] = XCP_PID_RES;
-            xcpSend(addr, port, resp, 1u);
+            (void)xcpSend(addr, port, resp, 1u);
             break;
 
         case XCP_CMD_UPLOAD:                    /* n = cmd[1], read from MTA    */
@@ -326,7 +333,7 @@ static void xcpRecv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
             resp[0] = XCP_PID_RES;
             memcpy(&resp[1], s_mta, n);
             s_mta += n;
-            xcpSend(addr, port, resp, (uint16)(n + 1u));
+            (void)xcpSend(addr, port, resp, (uint16)(n + 1u));
             break;
         }
 
@@ -345,7 +352,7 @@ static void xcpRecv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
             resp[0] = XCP_PID_RES;
             memcpy(&resp[1], s_mta, n);
             s_mta += n;
-            xcpSend(addr, port, resp, (uint16)(n + 1u));
+            (void)xcpSend(addr, port, resp, (uint16)(n + 1u));
             break;
         }
 
@@ -365,7 +372,7 @@ static void xcpRecv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
             memcpy(s_mta, &cmd[2], n);
             s_mta  += n;
             resp[0] = XCP_PID_RES;
-            xcpSend(addr, port, resp, 1u);
+            (void)xcpSend(addr, port, resp, 1u);
             break;
         }
 
@@ -390,14 +397,14 @@ static void xcpRecv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
             memcpy((uint8 *)wrAddr, &cmd[8], n);
             s_mta   = (uint8 *)(wrAddr + n);
             resp[0] = XCP_PID_RES;
-            xcpSend(addr, port, resp, 1u);
+            (void)xcpSend(addr, port, resp, 1u);
             break;
         }
 
         case XCP_CMD_FREE_DAQ:
             xcpDaqFree();
             resp[0] = XCP_PID_RES;
-            xcpSend(addr, port, resp, 1u);
+            (void)xcpSend(addr, port, resp, 1u);
             break;
 
         case XCP_CMD_ALLOC_DAQ:                 /* word cmd[2..3] = daq count   */
@@ -410,7 +417,7 @@ static void xcpRecv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
             }
             s_daqAllocated = TRUE;
             resp[0] = XCP_PID_RES;
-            xcpSend(addr, port, resp, 1u);
+            (void)xcpSend(addr, port, resp, 1u);
             break;
         }
 
@@ -422,7 +429,7 @@ static void xcpRecv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
             }
             s_daqOdtCount = cmd[4];
             resp[0] = XCP_PID_RES;
-            xcpSend(addr, port, resp, 1u);
+            (void)xcpSend(addr, port, resp, 1u);
             break;
 
         case XCP_CMD_ALLOC_ODT_ENTRY:           /* byte cmd[4]=odt, cmd[5]=n    */
@@ -434,7 +441,7 @@ static void xcpRecv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
             }
             s_daqEntryCount[cmd[4]] = cmd[5];
             resp[0] = XCP_PID_RES;
-            xcpSend(addr, port, resp, 1u);
+            (void)xcpSend(addr, port, resp, 1u);
             break;
 
         case XCP_CMD_SET_DAQ_PTR:               /* word daq, byte odt, byte entry */
@@ -447,7 +454,7 @@ static void xcpRecv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
             s_daqPtrOdt   = cmd[4];
             s_daqPtrEntry = cmd[5];
             resp[0] = XCP_PID_RES;
-            xcpSend(addr, port, resp, 1u);
+            (void)xcpSend(addr, port, resp, 1u);
             break;
 
         case XCP_CMD_WRITE_DAQ:                 /* size cmd[2], addr cmd[4..7]  */
@@ -467,7 +474,7 @@ static void xcpRecv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
                 s_daqPtrEntry++;                /* auto-increment per spec      */
             }
             resp[0] = XCP_PID_RES;
-            xcpSend(addr, port, resp, 1u);
+            (void)xcpSend(addr, port, resp, 1u);
             break;
 
         case XCP_CMD_SET_DAQ_LIST_MODE:         /* only event channel 0 exists  */
@@ -479,7 +486,7 @@ static void xcpRecv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
                 break;
             }
             resp[0] = XCP_PID_RES;
-            xcpSend(addr, port, resp, 1u);
+            (void)xcpSend(addr, port, resp, 1u);
             break;
         }
 
@@ -492,7 +499,7 @@ static void xcpRecv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
             s_daqRunning = (boolean)(cmd[1] == 1u);
             resp[0] = XCP_PID_RES;
             resp[1] = 0x00u;                    /* FIRST_PID (absolute ODT 0)   */
-            xcpSend(addr, port, resp, 2u);
+            (void)xcpSend(addr, port, resp, 2u);
             break;
 
         case XCP_CMD_START_STOP_SYNCH:          /* mode cmd[1]: 0 = stop all    */
@@ -505,7 +512,7 @@ static void xcpRecv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
                 s_daqRunning = TRUE;
             }
             resp[0] = XCP_PID_RES;
-            xcpSend(addr, port, resp, 1u);
+            (void)xcpSend(addr, port, resp, 1u);
             break;
 
         case XCP_CMD_GET_DAQ_PROC_INFO:
@@ -517,7 +524,7 @@ static void xcpRecv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
             resp[5] = 0x00u;
             resp[6] = 0x00u;                    /* MIN_DAQ                      */
             resp[7] = 0x00u;                    /* DAQ_KEY_BYTE: absolute ODT   */
-            xcpSend(addr, port, resp, 8u);
+            (void)xcpSend(addr, port, resp, 8u);
             break;
 
         case XCP_CMD_GET_DAQ_RES_INFO:
@@ -529,7 +536,7 @@ static void xcpRecv(void *arg, struct udp_pcb *pcb, struct pbuf *p,
             resp[5] = 0x00u;                    /* TIMESTAMP_MODE: none         */
             resp[6] = 0x00u;                    /* TIMESTAMP_TICKS (2 bytes)    */
             resp[7] = 0x00u;
-            xcpSend(addr, port, resp, 8u);
+            (void)xcpSend(addr, port, resp, 8u);
             break;
 
         default:
@@ -573,7 +580,14 @@ void xcpDaqCycle(void)
 
         if (len > 1u)
         {
-            xcpSend(&s_masterAddr, s_masterPort, frame, len);
+            /* A send that fails means the link cannot take frames right now.
+             * Give up on the rest of this cycle: every further ODT would wait
+             * for a transmit descriptor again, in front of Task_Dshot. The
+             * next cycle tries afresh. */
+            if (!xcpSend(&s_masterAddr, s_masterPort, frame, len))
+            {
+                break;
+            }
         }
     }
 }

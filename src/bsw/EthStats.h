@@ -31,4 +31,9 @@ uint32 EthStats_getBytesPerSec(void);
 /** \return negotiated link rate [Mbit/s]: 10, 100 or 1000. */
 uint16 EthStats_getLinkMbits(void);
 
+/** \return frames the lwIP port dropped since boot because the MAC had no
+ *  transmit descriptor free in time (bounded wait in netif.c). Stays 0 on a
+ *  healthy link; counts up when the link is gone while something still sends. */
+uint32 EthStats_getTxDrops(void);
+
 #endif /* ETHSTATS_H */

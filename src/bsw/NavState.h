@@ -48,10 +48,10 @@ typedef struct
      * call measurementsSetImu()/PeriphDiag_report() itself -- both write
      * CPU0-owned state (g_xcpData is CPU0 DSPR; PeriphDiag's s_periph[] is a
      * plain non-volatile static) and would become two-writer objects the
-     * moment NavTask_step runs on CPU1. Housekeeping_100ms (CPU0) makes
+     * moment NavTask_step runs on CPU1. Housekeeping (CPU0) makes
      * those calls instead, from this snapshot -- same pattern as
      * measurementsSetFusion already uses. +32 bytes, zero A2L cost: none of
-     * this reaches Xcp_Data, which has only 8 bytes free (docs/CODEMAP.md 3).
+     * this reaches Xcp_Data, which has only 4 bytes free (docs/CODEMAP.md 3).
      */
     float32      imuAcc[3];    /**< latest sample, sensor frame [g]           */
     float32      imuGyro[3];   /**< latest sample, sensor frame [deg/s]       */
