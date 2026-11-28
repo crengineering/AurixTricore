@@ -533,13 +533,16 @@ static boolean fusion_chanUpdate(Fusion_Chan *ch, const float32 h[FS_N],
 
     if ((y * y) > threshold)
     {
-        ch->rejectRun++;
+        /* Rejected. NOT counted here: a reject run is only meaningful per
+         * SENSOR, and this routine serves several on one channel (the
+         * barometer and GNSS altitude on DOWN; GNSS position and velocity on
+         * NORTH/EAST). The old shared counter was zeroed by every accepted
+         * GNSS fix, so a barometer that was wrong for good never reached
+         * FUSION_REJECT_MAX -- flight 2, 2026-11-28. The callers count. */
     }
     else if (s > 0.0f)
     {
         const float32 recipS = 1.0f / s;
-
-        ch->rejectRun = 0u;
 
         for (i = 0u; i < FS_N; i++)
         {
@@ -827,11 +830,13 @@ static void fusion_correctBaro(void)
     if (fusion_chanUpdate(&s_chD, h, z, sb * sb, gs, gm * gm, &y) != FALSE)
     {
         s_navState.innov = y;
+        s_chD.rejectRun  = 0u;
     }
     else
     {
         s_navState.innov = y;
         s_navState.rejects++;
+        s_chD.rejectRun++;
 
         if (s_chD.rejectRun >= FUSION_REJECT_MAX)
         {
@@ -962,6 +967,11 @@ static void fusion_correctGnss(void)
     s_navState.innovN = yN;
     s_navState.innovE = yE;
 
+    /* Position reject runs, counted here and ONLY for the position update: the
+     * velocity update below must not zero them (see fusion_chanUpdate). */
+    s_chN.rejectRun = (okN != FALSE) ? 0u : (s_chN.rejectRun + 1u);
+    s_chE.rejectRun = (okE != FALSE) ? 0u : (s_chE.rejectRun + 1u);
+
     if ((okN != FALSE) && (okE != FALSE))
     {
         s_navState.gnssUpdates++;
@@ -970,7 +980,7 @@ static void fusion_correctGnss(void)
     {
         s_navState.gnssRejects++;
 
-        if (s_chN.rejectRun >= FUSION_REJECT_MAX)
+        if ((s_chN.rejectRun >= FUSION_REJECT_MAX) || (s_chE.rejectRun >= FUSION_REJECT_MAX))
         {
             /* A run of rejected fixes means the horizontal state is wrong, not
              * the receiver. Re-acquire, exactly as the vertical channel does. */

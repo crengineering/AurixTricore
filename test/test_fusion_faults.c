@@ -247,6 +247,47 @@ void test_b_held_baro_offset_reacquires_within_0p6s_without_gnss(void)
     TEST_ASSERT_TRUE_MESSAGE(f.resets >= 1u, msg);
 }
 
+/* Step 1: the barometer reject run is the barometer's alone. */
+
+void test_b_gnss_altitude_does_not_zero_the_baro_reject_run(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+    uint32 gnssBefore;
+
+    settle(&f, &sc);
+    s_chD.rejectRun = 7u;                       /* seven barometer rejects so far */
+    gnssBefore = f.gnssUpdates;
+
+    /* A fix and no new barometer sample: nothing else can touch rejectRun. */
+    s_iTow += 100u;
+    Fusion_setGnss(480000000, 110000000, ALT0, 0.0f, 0.0f, 1.5f, s_iTow, TRUE);
+    Fusion_update(&f, ZERO3, DT, TRUE);
+
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(gnssBefore + 1u, f.gnssUpdates, "the fix was not fused");
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(7u, s_chD.rejectRun,
+        "an accepted GNSS-altitude update changed the barometer reject run");
+}
+
+void test_b_gnss_velocity_does_not_zero_the_position_reject_run(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+    uint32 i;
+
+    settle(&f, &sc);
+    /* a position 100 m away (9000 x 1e-7 deg = 100 m north), zero speed: the
+     * position update is rejected, the velocity update is accepted */
+    for (i = 1u; i <= 3u; i++)
+    {
+        s_iTow += 100u;
+        Fusion_setGnss(480009000, 110000000, ALT0, 0.0f, 0.0f, 1.5f, s_iTow, TRUE);
+        Fusion_update(&f, ZERO3, DT, TRUE);
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(i, s_chN.rejectRun,
+            "the horizontal position reject run was not counted across accepted velocity updates");
+    }
+}
+
 /* ==========================================================================
  * (c) NaN in the barometer-bias row is a counted, reported, recovered fault
  * ======================================================================== */
@@ -617,6 +658,8 @@ void test_f_one_metre_per_second_climb_unchanged(void)
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_b_gnss_velocity_does_not_zero_the_position_reject_run);
+    RUN_TEST(test_b_gnss_altitude_does_not_zero_the_baro_reject_run);
     RUN_TEST(test_a_baro_step_keeps_covariance_with_gnss);
     RUN_TEST(test_f_quiet_stationary_unchanged);
     RUN_TEST(test_f_one_metre_per_second_climb_unchanged);
