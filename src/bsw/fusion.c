@@ -198,6 +198,16 @@
 #define FUSION_DEG_TO_RAD       (0.017453293f)
 #define FUSION_1E7_TO_DEG       (1.0e-7f)
 
+/* maxStep sentinel of fusion_chanUpdate: no rate limit, the full Kalman step.
+ * Every caller except the GNSS-altitude one passes it. */
+#define FUSION_NO_SLEW          (-1.0f)
+
+/* s_dtSinceGnssAlt is capped here [s]: 10x the receiver's 10 Hz fix interval, so
+ * normal operation never touches it; it only binds during a total GNSS outage,
+ * where it would otherwise grow without bound and let the first fix back make a
+ * big step (SWE1-FW-010). */
+#define FUSION_DT_SINCE_GNSS_ALT_MAX_S (1.0f)
+
 /* Outcome of one scalar measurement update (fusion_chanUpdate). A FAULT is not a
  * rejection: it means the filter's own numbers are unusable (S not positive,
  * NaN innovation), so no measurement can be judged against them -- the caller
@@ -310,6 +320,7 @@ static uint32 s_covResets;
  * the current fault episode began; s_vertCleanS is the time since the last one. */
 static uint8   s_vertEvents;
 static float32 s_vertSettleS;   /* remaining settling time after a re-acquisition [s] */
+static float32 s_dtSinceGnssAlt;   /* time since the last GNSS fix was offered [s] */
 static boolean s_rotorsOn;     /* rotors spinning, latched at the entry of Fusion_update */
 static float32 s_invalidS;      /* time spent in invalid ticks since the last valid one [s] */
 static uint8   s_vertReasons;
@@ -768,6 +779,14 @@ static void fusion_chanJosephUpdate(Fusion_Chan *ch, const float32 h[FS_N],
  * (h = [1,0,0,0]), a relative one carrying a bias (h = [1,0,0,1]) and a
  * velocity fix (h = [0,1,0,0]).
  *
+ * \param maxStep  largest |change| of the POSITION state this update may make
+ * [m], or FUSION_NO_SLEW for the full step. When the Kalman step K0*y exceeds it
+ * the whole gain is scaled by scale = maxStep / |K0*y| (0 when maxStep is 0:
+ * the update is off); x += scale*K*y and the covariance uses the Joseph form
+ * with the SCALED gain, because a scaled gain is no longer optimal and the
+ * P -= K(HP) shortcut is only valid for the optimal one. Only the vertical
+ * channel (joseph) is ever called with a limit. The reject run is not touched.
+ *
  * \return FUSION_UPD_ACCEPTED if the sample passed the gate and was fused,
  * FUSION_UPD_REJECTED if the gate turned it away, FUSION_UPD_FAULT if the
  * filter's own numbers are unusable (S not positive -- true for NaN -- or an
@@ -776,7 +795,7 @@ static void fusion_chanJosephUpdate(Fusion_Chan *ch, const float32 h[FS_N],
  * that fused nothing and counted nothing, for ever. */
 static uint8 fusion_chanUpdate(Fusion_Chan *ch, const float32 h[FS_N],
                                  float32 z, float32 r, float32 gateSq,
-                                 float32 gateMinSq, float32 *innovOut)
+                                 float32 gateMinSq, float32 maxStep, float32 *innovOut)
 {
     float32 ph[FS_N];
     float32 hx = 0.0f;
@@ -841,10 +860,39 @@ static uint8 fusion_chanUpdate(Fusion_Chan *ch, const float32 h[FS_N],
         else
         {
             const float32 recipS = 1.0f / s;     /* s > 0 was tested above */
+            float32 scale = 1.0f;
 
-            for (i = 0u; i < FS_N; i++)
+            if (maxStep >= 0.0f)
             {
-                ch->x[i] += (ph[i] * recipS) * y;
+                const float32 stepPos = fabsf((ph[FS_POS] * recipS) * y);
+
+                if (maxStep <= 0.0f)
+                {
+                    scale = 0.0f;                /* update off */
+                }
+                else if (stepPos > maxStep)
+                {
+                    scale = maxStep / stepPos;   /* stepPos > maxStep > 0 */
+                }
+                else
+                {
+                    /* inside the bound: full step */
+                }
+            }
+
+            if (scale >= 1.0f)
+            {
+                for (i = 0u; i < FS_N; i++)
+                {
+                    ch->x[i] += (ph[i] * recipS) * y;
+                }
+            }
+            else
+            {
+                for (i = 0u; i < FS_N; i++)
+                {
+                    ch->x[i] += scale * ((ph[i] * recipS) * y);
+                }
             }
 
             if (ch->joseph != FALSE)
@@ -853,7 +901,7 @@ static uint8 fusion_chanUpdate(Fusion_Chan *ch, const float32 h[FS_N],
 
                 for (i = 0u; i < FS_N; i++)
                 {
-                    k[i] = ph[i] * recipS;
+                    k[i] = (scale >= 1.0f) ? (ph[i] * recipS) : (scale * (ph[i] * recipS));
                 }
 
                 fusion_chanJosephUpdate(ch, h, k, r);
@@ -994,6 +1042,7 @@ void Fusion_init(void)
     s_vertSettleS     = 0.0f;
     s_invalidS        = 0.0f;
     s_rotorsOn        = FALSE;
+    s_dtSinceGnssAlt  = 0.0f;
     s_vertReasons     = FUSION_VF_NOT_ANCHORED;
     s_vertCleanS      = 0.0f;
 
@@ -1210,7 +1259,16 @@ static void fusion_correctBaro(void)
      * state. h therefore has a 1 in both slots. */
     static const float32 h[FS_N] = { 1.0f, 0.0f, 0.0f, 1.0f };
     const float32 z = fusion_baroDown();
-    const float32 sb = FusionCal_positive(g_fusionCal.sigmaBaro, 0.0f,
+    /* Barometer noise: with the rotors spinning the rotor wash dominates it
+     * (measured 2026-11-28: sd 0.64-0.73 m with the rotors on the ground,
+     * 0.40-0.70 m airborne, 0.05 m in free air, 0.02 m motors off), so R uses
+     * sigmaBaroSpin [m] while s_rotorsOn and sigmaBaro otherwise. The gate, its
+     * floor, the reject run and the settling phase below are unchanged (R_eff
+     * is the larger of the two). Cost: one branch per barometer sample. */
+    const float32 sb = (s_rotorsOn != FALSE)
+                     ? FusionCal_positive(g_fusionCal.sigmaBaroSpin, 0.0f,
+                                          FCAL_SIGMA_BARO_SPIN)
+                     : FusionCal_positive(g_fusionCal.sigmaBaro, 0.0f,
                                           FUSION_SIGMA_BARO);
     const float32 gm = FusionCal_positive(g_fusionCal.gateMinM, 0.0f,
                                           FUSION_GATE_MIN_M);
@@ -1240,7 +1298,7 @@ static void fusion_correctBaro(void)
         }
     }
 
-    result = fusion_chanUpdate(&s_chD, h, z, r, gsEff, gm * gm, &y);
+    result = fusion_chanUpdate(&s_chD, h, z, r, gsEff, gm * gm, FUSION_NO_SLEW, &y);
 
     if (result == FUSION_UPD_ACCEPTED)
     {
@@ -1355,9 +1413,9 @@ static void fusion_correctGnss(void)
     fusion_gnssNE(&zN, &zE);
 
     rN = fusion_chanUpdate(&s_chN, hPos, zN, rPos, FUSION_GNSS_GATE_K * FUSION_GNSS_GATE_K,
-                           gateMinSq, &yN);
+                           gateMinSq, FUSION_NO_SLEW, &yN);
     rE = fusion_chanUpdate(&s_chE, hPos, zE, rPos, FUSION_GNSS_GATE_K * FUSION_GNSS_GATE_K,
-                           gateMinSq, &yE);
+                           gateMinSq, FUSION_NO_SLEW, &yE);
     okN = (rN == FUSION_UPD_ACCEPTED) ? TRUE : FALSE;
     okE = (rE == FUSION_UPD_ACCEPTED) ? TRUE : FALSE;
     /* horizontal anchoring: an accepted POSITION fix (a velocity update alone
@@ -1429,12 +1487,12 @@ static void fusion_correctGnss(void)
          * (var(y)/(P+R)) cannot be computed, and the velocity channel is
          * exactly the one the PSD reparametrisation above retunes. */
         if (fusion_chanUpdate(&s_chN, hVel, vN, rVel, FUSION_GATE_SIGMA_SQ,
-                              gateMinVelSq, &yvN) == FUSION_UPD_FAULT)
+                              gateMinVelSq, FUSION_NO_SLEW, &yvN) == FUSION_UPD_FAULT)
         {
             fusion_faultH(&s_chN, TRUE);
         }
         if (fusion_chanUpdate(&s_chE, hVel, vE, rVel, FUSION_GATE_SIGMA_SQ,
-                              gateMinVelSq, &yvE) == FUSION_UPD_FAULT)
+                              gateMinVelSq, FUSION_NO_SLEW, &yvE) == FUSION_UPD_FAULT)
         {
             fusion_faultH(&s_chE, FALSE);
         }
@@ -1453,14 +1511,27 @@ static void fusion_correctGnss(void)
     {
         const float32 zD    = -(s_gnssAlt - s_originAlt) + s_originAltOffset;
         const float32 sigma = hAcc * 2.0f;
+        /* The GNSS altitude may move the position by slew [m/s] * time since
+         * the last fix [s] at most (SWE1-FW-010): the barometer carries the
+         * short term, GNSS only pins the slow drift. slew is read directly,
+         * NaN or absurd -> 0.001, 0 = update off. maxStep = slew * dtFix [m]. */
+        const float32 slewCal = g_fusionCal.gnssAltSlewMps;
+        const float32 slew    = ((slewCal >= 0.0f) && (slewCal < FUSIONCAL_MAX))
+                              ? slewCal : FCAL_GNSS_ALT_SLEW;
+        const float32 maxStep = slew * s_dtSinceGnssAlt;
         float32 yd = 0.0f;
 
         if (fusion_chanUpdate(&s_chD, hPos, zD, sigma * sigma,
                               FUSION_GNSS_GATE_K * FUSION_GNSS_GATE_K,
-                              gateMinSq, &yd) == FUSION_UPD_FAULT)
+                              gateMinSq, maxStep, &yd) == FUSION_UPD_FAULT)
         {
             fusion_faultD();
         }
+
+        /* Reset on EVERY fix offered, whether the update ran, was rejected by
+         * the gate or was switched off: the interval is the time since the
+         * fix was offered, not since it was fused. */
+        s_dtSinceGnssAlt = 0.0f;
     }
 
     s_navState.horizontalOk = (s_chN.anchored != FALSE) ? 1u : 0u;
@@ -1574,6 +1645,14 @@ void Fusion_update(FusionValues *fusion, const float32 accNed[3], float32 dt, bo
         s_navState.a_D = aD;
 
         s_invalidS = 0.0f;
+        if (s_dtSinceGnssAlt < (FUSION_DT_SINCE_GNSS_ALT_MAX_S - dt))
+        {
+            s_dtSinceGnssAlt += dt;
+        }
+        else
+        {
+            s_dtSinceGnssAlt = FUSION_DT_SINCE_GNSS_ALT_MAX_S;
+        }
         if (s_vertSettleS > 0.0f)
         {
             s_vertSettleS -= dt;
