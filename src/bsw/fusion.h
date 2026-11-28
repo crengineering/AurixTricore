@@ -119,7 +119,8 @@ typedef struct
                            *   returns to 1): 0 not anchored, 1 covariance not
                            *   finite / indefinite, 2 position variance above the
                            *   gate floor squared, 3 barometer reject run, 4 vertical
-                           *   speed implausible, 5 accelerometer bias implausible */
+                           *   speed implausible, 5 accelerometer bias implausible,
+                           *   6 no valid IMU tick for more than 0.2 s */
 } FusionValues;
 
 /** Reset every channel, the covariances, and both position references. */

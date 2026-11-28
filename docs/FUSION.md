@@ -372,7 +372,7 @@ The reasons are published as bits in `vertFault` (`NavVertFault`, `Xcp_Fusion`
 `0xAF`): bit 0 not anchored, 1 covariance not finite or indefinite, 2 position
 variance above the gate, 3 barometer reject run (also set by the 25-reject
 re-acquisition, which wipes its own cause), 4 vertical speed implausible,
-5 accelerometer bias implausible. Re-acquisitions are *events*: bit 1 is set by
+5 accelerometer bias implausible, 6 no valid IMU tick for 0.2 s. Re-acquisitions are *events*: bit 1 is set by
 every covariance fault, bit 3 by a reject-run re-acquisition, bit 4 by a
 `velDMax` breach — the bits accumulate over the whole fault episode.
 **Hysteresis:** `verticalOk` returns to 1 only after 1 s without any reason (and
@@ -381,6 +381,31 @@ means `verticalOk` becomes 1 one second after the first anchoring, not at it.
 `verticalOk == 0` always comes with a non-zero `vertFault`. A `velDMax` breach
 additionally re-acquires the vertical state (counted in `resets`, which now
 means "vertical re-acquisitions: reject run or implausible speed").
+
+**A re-acquisition must not start a loop (settling phase).** A vertical
+re-acquisition restores a prior covariance. With the barometer at its tuned
+2 cm sigma, the first updates then have gain K_vel ~ 11 /s: an ordinary 0.43 m
+rotor-noise innovation moved velD by ~5 m/s, which breached `velDMax` and
+re-acquired again, one reset every 40 ms (synthetic: 204 resets in 10 s; the
+flight-2 replay from t = 30 s: 131 in 6 s). Two measures, both needed (the
+excursion test fails with either one alone):
+(1) the velocity prior after a vertical re-acquisition AND at start-up is
+`FUSION_P_VEL_REACQ` = 0.01 m²/s² (0.1 m/s) instead of 1 — the aircraft is not
+moving at metres per second, and the gain is proportional to that prior;
+(2) for `FUSION_REACQ_SETTLE_S` = 1 s after a re-acquisition the barometer is
+fused with R_eff = max(sigmaBaro², (gateMinM/2)²) [m²] (1 m² at the 2 m gate
+floor), so it cannot pin a guess to centimetres within one sample.
+**The barometer-bias mean is kept** across a vertical re-acquisition when it is
+inside ±`FUSION_MEASB_MAX` (it is the GNSS-learned split, not part of the fault;
+zeroing it stepped posD by up to 4.3 m in the flight-2 replay): position is
+re-acquired as `pos = z - measB` so the barometer equation (h = [1 0 0 1]) holds
+with it, and only its variance goes back to the prior. NaN or out-of-band → 0.
+`velDMax` is accepted in 1..50 m/s and `accBiasDMax` in 0.1..5 m/s², anything
+else uses the default.
+**Bit 6 of `vertFault`:** no valid IMU tick for more than 0.2 s (counted on
+`Fusion_update(valid = FALSE)` calls; a nonsense dt counts as 1 ms) drops
+`verticalOk`; the 1 s hysteresis applies afterwards. A `Fusion_update` that is
+not called at all cannot be seen from inside the filter.
 
 **Partial covariance reset.** Re-acquisition that resets only the diagonal
 leaves the off-diagonals holding whatever they diverged to, and the next predict
@@ -1012,7 +1037,7 @@ reparametrised from a per-tick sigma to a PSD, so a stale saved tuning file
 under the old name fails to find the field instead of writing a value ~32x
 too large.
 
-**`velDMax` (`FusVelDMax`, 5.0 m/s) and `accBiasDMax` (`FusAccBiasDMax`,
+**`velDMax` (`FusVelDMax`, 5.0 m/s, range 1..50) and `accBiasDMax` (`FusAccBiasDMax`, range 0.1..5,
 0.5 m/s²)** are the vertical plausibility limits of `verticalOk`; the measured
 on-board down bias before take-off was −0.14 m/s². They live in the two former
 `reserved[]` slots (0x38, 0x3C) of `Xcp_FusionCal`; compiled defaults

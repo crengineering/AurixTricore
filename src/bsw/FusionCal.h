@@ -143,6 +143,9 @@ typedef struct
 #define FCAL_VEL_D_MAX         (5.0f)
 #define FCAL_ACC_BIAS_D_MAX    (0.5f)
 
+/* Accepted range of velDMax is 1..50 m/s and of accBiasDMax 0.1..5 m/s^2
+ * (fusion.c); anything outside, NaN included, uses the default above. */
+
 /* notchEnable bits (ImuFilter.c) */
 #define FCAL_NOTCH_ENABLE_H1   (0x1u)   /* 1/rev stages (unbalance)   */
 #define FCAL_NOTCH_ENABLE_H2   (0x2u)   /* 2/rev stages (blade pass)  */

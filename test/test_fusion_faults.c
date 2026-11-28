@@ -50,6 +50,8 @@ typedef struct
     float32 gnssHAcc;       /* reported horizontal accuracy [m]             */
     boolean gnss;           /* feed a 10 Hz fix                             */
     float32 climbRate;      /* true altitude rate, positive UP [m/s]        */
+    float32 accSigma;       /* accelerometer noise on NED down, 1 sigma [m/s^2]; 0 = none */
+    float32 accBias;        /* accelerometer bias on NED down [m/s^2]       */
 } Scene;
 
 static uint32  s_tick;
@@ -57,7 +59,11 @@ static float32 s_altTrue;   /* true altitude above the start [m]            */
 static uint32  s_iTow;
 static Rng     s_rng;
 
-static const Scene QUIET = { 0.0f, 0.0197f, 0.5f, 1.5f, TRUE, 0.0f };
+static const Scene QUIET = { 0.0f, 0.0197f, 0.5f, 1.5f, TRUE, 0.0f, 0.0f, 0.0f };
+
+/* Flight-like: rotor wash on the barometer (0.7 m), vibration and a bias on the
+ * accelerometer (0.6 m/s^2, -0.15 m/s^2). */
+static const Scene NOISY = { 0.0f, 0.7f, 1.0f, 1.5f, TRUE, 0.0f, 0.6f, -0.15f };
 
 void setUp(void)
 {
@@ -88,7 +94,15 @@ static void simTick(FusionValues *f, const Scene *sc)
                        0.0f, 0.0f, sc->gnssHAcc, s_iTow, TRUE);
     }
 
-    Fusion_update(f, ZERO3, DT, TRUE);
+    {
+        float32 acc[3] = { 0.0f, 0.0f, 0.0f };
+
+        if (sc->accSigma > 0.0f)
+        {
+            acc[2] = sc->accBias + (sc->accSigma * rngN(&s_rng));
+        }
+        Fusion_update(f, acc, DT, TRUE);
+    }
     s_altTrue += sc->climbRate * DT;
     s_tick++;
 }
@@ -288,6 +302,21 @@ void test_b_gnss_velocity_does_not_zero_the_position_reject_run(void)
     }
 }
 
+/* The same run without any fault: where the unobservable split would have put
+ * posD 3.001 s after settling. A re-acquisition that keeps the barometer-bias
+ * mean must land back on this, not on the raw barometer reading. */
+static float32 controlD(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+
+    setUp();
+    settle(&f, &sc);
+    simSeconds(&f, &sc, 3.001f);
+    setUp();
+    return f.a_d;
+}
+
 /* ==========================================================================
  * (c) NaN in the barometer-bias row is a counted, reported, recovered fault
  * ======================================================================== */
@@ -298,6 +327,7 @@ void test_c_nan_in_baro_bias_variance_is_detected_and_recovered(void)
     Scene sc = QUIET;
     char msg[200];
 
+    const float32 d0 = controlD();
     settle(&f, &sc);
     TEST_ASSERT_EQUAL_UINT32(0u, f.covResets);
 
@@ -315,7 +345,9 @@ void test_c_nan_in_baro_bias_variance_is_detected_and_recovered(void)
     simSeconds(&f, &sc, 3.0f);
     TEST_ASSERT_TRUE_MESSAGE(chDPositiveDefinite() != 0, "P not positive definite 3 s after the fault");
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(1u, f.covResets, "further covariance resets after the fault");
-    TEST_ASSERT_FLOAT_WITHIN_MESSAGE(0.3f, 0.0f, f.a_d, "posD did not recover");
+    /* the re-acquisition keeps the barometer-bias mean, so posD returns to the
+     * value it had, not to the barometer's raw reading */
+    TEST_ASSERT_FLOAT_WITHIN_MESSAGE(0.1f, d0, f.a_d, "posD did not recover");
     TEST_ASSERT_TRUE_MESSAGE(fabsf(f.a_v_d) < 0.2f, "velD did not recover");
     TEST_ASSERT_EQUAL_UINT8_MESSAGE(1u, f.verticalOk, "verticalOk did not come back");
     TEST_ASSERT_EQUAL_UINT8_MESSAGE(0u, f.vertFault, "reason bits not cleared after recovery");
@@ -343,6 +375,7 @@ void test_c_nan_state_is_detected(void)
     FusionValues f; memset(&f, 0, sizeof f);
     Scene sc = QUIET;
 
+    const float32 d0 = controlD();
     settle(&f, &sc);
     s_chD.x[FS_VEL] = NAN;
     simSeconds(&f, &sc, 0.001f);
@@ -350,7 +383,7 @@ void test_c_nan_state_is_detected(void)
     TEST_ASSERT_EQUAL_UINT32(1u, f.covResets);
     TEST_ASSERT_TRUE(isfinite(f.a_v_d) != 0);
     simSeconds(&f, &sc, 3.0f);
-    TEST_ASSERT_FLOAT_WITHIN(0.3f, 0.0f, f.a_d);
+    TEST_ASSERT_FLOAT_WITHIN(0.1f, d0, f.a_d);
 }
 
 void test_c_nan_update_fault_is_counted(void)
@@ -543,6 +576,11 @@ void test_d_flight2_signature_stays_bounded_and_reports(void)
     uint32  runTicksOk = 0u;
     char msg[240];
 
+    /* velDMax at the top of its range (50) takes the clamp out of the way, so
+     * maxVel below is the UNCLAMPED velocity the filter itself produced -- with
+     * the default 5 the value is re-acquired before it is ever published and a
+     * "<= 5" assertion cannot fail. */
+    g_fusionCal.velDMax = 50.0f;
     sc.gnssSigma = 1.0f;
     simSeconds(&f, &sc, 2.0f);
 
@@ -593,6 +631,7 @@ void test_d_sustained_excursions_reacquire_and_report(void)
     uint32  okTicks = 0u;
     char msg[240];
 
+    g_fusionCal.velDMax = 50.0f;                /* unclamped velocity, see above */
     sc.gnssSigma = 1.0f;
     simSeconds(&f, &sc, 2.0f);
 
@@ -625,7 +664,12 @@ void test_d_sustained_excursions_reacquire_and_report(void)
         "ticks with run>=10 and verticalOk=1: %u, verticalOk=1 on %u of 30000 ticks, final d=%g v=%g",
         (double)maxVel, (double)maxErr, (unsigned)f.resets, (unsigned)f.covResets,
         (unsigned)f.rejects, (unsigned)runTicksOk, (unsigned)okTicks, (double)f.a_d, (double)f.a_v_d);
-    TEST_ASSERT_TRUE_MESSAGE(maxVel <= 5.0f, msg);
+    /* UNCLAMPED velocity (velDMax moved to 50): the 6 m barometer steps, not
+     * noise, kick it just above the 5 m/s limit (measured 5.42), so the bound is
+     * twice the limit; re-acquisitions are bounded explicitly, at most 2 per
+     * excursion and 6 excursions. */
+    TEST_ASSERT_TRUE_MESSAGE(maxVel <= 10.0f, msg);
+    TEST_ASSERT_TRUE_MESSAGE(f.resets <= 12u, msg);
     /* Bounded by the excursion itself (7.75 m): during an excursion longer than
      * the 0.5 s reject run the barometer is the only reference there is. */
     TEST_ASSERT_TRUE_MESSAGE(maxErr < 12.0f, msg);
@@ -721,8 +765,8 @@ void test_e_velocity_breach_reacquires_and_sets_exactly_bit4(void)
     TEST_ASSERT_EQUAL_UINT8(VF_VEL, f.vertFault);
 
     /* the limit is a calibration value, read every tick */
-    g_fusionCal.velDMax = 100.0f;
-    s_chD.x[FS_VEL] = 50.0f;
+    g_fusionCal.velDMax = 50.0f;                /* top of the accepted range */
+    s_chD.x[FS_VEL] = 40.0f;
     Fusion_update(&f, ZERO3, DT, TRUE);
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(1u, f.resets, "velDMax cal value ignored");
 }
@@ -854,6 +898,256 @@ void test_f_one_metre_per_second_climb_unchanged(void)
     TEST_ASSERT_FLOAT_WITHIN_MESSAGE(NOMINAL_TOL_MPS, CLIMB_V_REF, f.a_v_d, msg);
 }
 
+/* ==========================================================================
+ * Re-acquisition must not be able to start a loop (settling phase, A1/A2)
+ *
+ * A re-acquisition restores the uncorrelated prior P. Without a settling phase
+ * the next barometer updates give K_vel ~ 11 /s, a 0.4 m rotor-noise innovation
+ * moves velD by ~5 m/s, that breaches velDMax and re-acquires again: one reset
+ * every 40 ms. All scenarios use the deterministic generator and flight-like
+ * noise (NOISY).
+ * ======================================================================== */
+
+/* Run n seconds, counting resets and collecting verticalOk statistics from
+ * second okFrom on. */
+typedef struct
+{
+    uint32  resets;
+    uint32  okTicks;
+    uint32  totalTicks;
+    float32 firstOkS;
+    float32 minGapS;            /* smallest spacing between two resets [s] */
+} RunStat;
+
+static void runNoisy(FusionValues *f, const Scene *sc, float32 seconds, float32 okFrom, RunStat *st)
+{
+    const uint32 n = (uint32)(seconds * (float32)TICKS_PER_S);
+    uint32 i;
+    uint32 lastResets = f->resets;
+    sint32  lastResetTick = -100000;
+    const uint32 startTick = s_tick;
+
+    st->resets = 0u; st->okTicks = 0u; st->totalTicks = 0u; st->firstOkS = -1.0f; st->minGapS = 1.0e9f;
+    for (i = 0u; i < n; i++)
+    {
+        const float32 tS = (float32)i / (float32)TICKS_PER_S;
+
+        simTick(f, sc);
+        if (f->resets != lastResets)
+        {
+            if (lastResetTick > -100000)
+            {
+                const float32 gap = (float32)((sint32)(s_tick - startTick) - lastResetTick) / (float32)TICKS_PER_S;
+                if (gap < st->minGapS) { st->minGapS = gap; }
+            }
+            lastResetTick = (sint32)(s_tick - startTick);
+            lastResets = f->resets;
+            st->resets++;
+        }
+        if ((f->verticalOk != 0u) && (st->firstOkS < 0.0f))
+        {
+            st->firstOkS = tS;
+        }
+        if (tS >= okFrom)
+        {
+            st->totalTicks++;
+            if (f->verticalOk != 0u) { st->okTicks++; }
+        }
+    }
+}
+
+static void assertSettled(const RunStat *st, uint32 maxResets, const char *what)
+{
+    char msg[220];
+
+    (void)snprintf(msg, sizeof msg,
+        "%s: %u resets (max %u), verticalOk first 1 at %g s, 1 on %u of %u ticks after 3 s",
+        what, (unsigned)st->resets, (unsigned)maxResets, (double)st->firstOkS,
+        (unsigned)st->okTicks, (unsigned)st->totalTicks);
+    TEST_ASSERT_TRUE_MESSAGE(st->resets <= maxResets, msg);
+    TEST_ASSERT_TRUE_MESSAGE((st->firstOkS >= 0.0f) && (st->firstOkS <= 3.0f + 1.0f), msg);
+    TEST_ASSERT_TRUE_MESSAGE((st->okTicks * 10u) >= (st->totalTicks * 9u), msg);
+}
+
+void test_r_forced_reacquisition_in_flight_noise_does_not_loop(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = NOISY;
+    RunStat st;
+
+    simSeconds(&f, &sc, 5.0f);
+    s_chD.x[FS_VEL] = 6.0f;                     /* force one velDMax re-acquisition */
+    runNoisy(&f, &sc, 10.0f, 3.0f, &st);
+    /* the forced one is the first of st.resets; "at most 2 further" -> 3 */
+    assertSettled(&st, 3u, "forced re-acquisition");
+}
+
+void test_r_filter_started_in_the_air_does_not_loop(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = NOISY;
+    RunStat st;
+
+    runNoisy(&f, &sc, 15.0f, 3.0f, &st);
+    assertSettled(&st, 2u, "started in the air");
+}
+
+void test_r_barometer_excursions_in_flight_noise_do_not_loop(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = NOISY;
+    uint32 perCycle[6] = { 0u, 0u, 0u, 0u, 0u, 0u };
+    uint32 i;
+    uint32 last = 0u;
+    sint32  lastTick = -100000;
+    float32 minGap = 1.0e9f;
+    char msg[200];
+
+    simSeconds(&f, &sc, 2.0f);
+    for (i = 0u; i < (30u * TICKS_PER_S); i++)
+    {
+        sc.baroOffset = ((((i / TICKS_PER_S) % 5u) == 4u) ? 6.0f : 0.0f);
+        simTick(&f, &sc);
+        if (f.resets != last)
+        {
+            perCycle[(i / TICKS_PER_S) / 5u]++;
+            if (lastTick > -100000)
+            {
+                const float32 gap = (float32)((sint32)i - lastTick) / (float32)TICKS_PER_S;
+                if (gap < minGap) { minGap = gap; }
+            }
+            lastTick = (sint32)i;
+            last = f.resets;
+        }
+    }
+    (void)snprintf(msg, sizeof msg,
+        "resets per 5 s cycle: %u %u %u %u %u %u, closest two resets %g s apart",
+        (unsigned)perCycle[0], (unsigned)perCycle[1], (unsigned)perCycle[2],
+        (unsigned)perCycle[3], (unsigned)perCycle[4], (unsigned)perCycle[5], (double)minGap);
+    for (i = 0u; i < 6u; i++)
+    {
+        TEST_ASSERT_TRUE_MESSAGE(perCycle[i] <= 2u, msg);
+    }
+    TEST_ASSERT_TRUE_MESSAGE(minGap >= 0.4f, msg);
+}
+
+/* ==========================================================================
+ * A3: a re-acquisition keeps the learned barometer bias
+ * ======================================================================== */
+
+void test_r_reacquisition_keeps_the_learned_barometer_bias(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+    float32 posBefore;
+    char msg[160];
+
+    sc.gnss = FALSE;
+    settle(&f, &sc);
+    /* a learned split: the barometer reads (pos + measB), so shifting both by
+     * opposite amounts leaves the barometer equation untouched */
+    s_chD.x[FS_MEASB] += 4.0f;
+    s_chD.x[FS_POS]   -= 4.0f;
+    posBefore = s_chD.x[FS_POS];
+
+    s_chD.x[FS_VEL] = 6.0f;                     /* forces a re-acquisition */
+    simTick(&f, &sc);
+
+    (void)snprintf(msg, sizeof msg, "posD %g -> %g, baroBias %g, resets %u",
+                   (double)posBefore, (double)f.a_d, (double)f.baroBias, (unsigned)f.resets);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(1u, f.resets, msg);
+    TEST_ASSERT_FLOAT_WITHIN_MESSAGE(0.1f, posBefore, f.a_d, msg);
+    TEST_ASSERT_FLOAT_WITHIN_MESSAGE(0.05f, 4.0f + (f.baroBias - 4.0f), f.baroBias, msg);
+    TEST_ASSERT_TRUE_MESSAGE(fabsf(f.baroBias - 4.0f) < 0.1f, msg);
+}
+
+void test_r_reacquisition_zeroes_a_non_finite_barometer_bias(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+
+    settle(&f, &sc);
+    s_chD.x[FS_MEASB] = NAN;
+    simTick(&f, &sc);
+    TEST_ASSERT_EQUAL_UINT32(1u, f.covResets);
+    TEST_ASSERT_TRUE(isfinite(f.baroBias) != 0);
+    TEST_ASSERT_TRUE(isfinite(f.a_d) != 0);
+}
+
+/* ==========================================================================
+ * A4: the two limits are bounded
+ * ======================================================================== */
+
+void test_r_plausibility_limits_outside_their_range_use_the_defaults(void)
+{
+    const float32 badVel[] = { 0.5f, 0.0f, -1.0f, 51.0f, 1.0e9f, NAN, INFINITY };
+    const float32 badBias[] = { 0.05f, 0.0f, -1.0f, 5.5f, 1.0e9f, NAN, INFINITY };
+    uint8 i;
+
+    for (i = 0u; i < 7u; i++)
+    {
+        FusionValues f; memset(&f, 0, sizeof f);
+        Scene sc = QUIET;
+
+        setUp();
+        settle(&f, &sc);
+        g_fusionCal.velDMax = badVel[i];
+        s_chD.x[FS_VEL] = 6.0f;                 /* above the default 5 */
+        simTick(&f, &sc);
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(1u, f.resets, "bad velDMax did not fall back to 5");
+
+        setUp();
+        settle(&f, &sc);
+        g_fusionCal.accBiasDMax = badBias[i];
+        s_chD.x[FS_ACCB] = 0.6f;                /* above the default 0.5 */
+        simTick(&f, &sc);
+        TEST_ASSERT_TRUE_MESSAGE((f.vertFault & VF_ACC_BIAS) != 0u, "bad accBiasDMax did not fall back to 0.5");
+    }
+    {
+        FusionValues f; memset(&f, 0, sizeof f);
+        Scene sc = QUIET;
+
+        setUp();
+        settle(&f, &sc);
+        g_fusionCal.velDMax = 10.0f;
+        g_fusionCal.accBiasDMax = 2.0f;
+        s_chD.x[FS_VEL] = 6.0f;
+        s_chD.x[FS_ACCB] = 0.6f;
+        simTick(&f, &sc);
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, f.resets, "in-range velDMax 10 ignored");
+        TEST_ASSERT_EQUAL_UINT8_MESSAGE(1u, f.verticalOk, "in-range accBiasDMax 2 ignored");
+    }
+}
+
+/* ==========================================================================
+ * A5: an IMU outage drops verticalOk (bit 6)
+ * ======================================================================== */
+
+void test_r_invalid_ticks_drop_vertical_ok_after_0p2s(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+    uint32 i;
+
+    settle(&f, &sc);
+    for (i = 0u; i < 150u; i++) { Fusion_update(&f, ZERO3, DT, FALSE); }
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(1u, f.verticalOk, "dropped before 0.2 s");
+    for (i = 0u; i < 100u; i++) { Fusion_update(&f, ZERO3, DT, FALSE); }
+    TEST_ASSERT_EQUAL_UINT8(0u, f.verticalOk);
+    TEST_ASSERT_EQUAL_UINT8(0x40u, f.vertFault);
+
+    /* back to valid ticks: the 1 s hold applies, then it clears */
+    simSeconds(&f, &sc, 0.9f);
+    TEST_ASSERT_EQUAL_UINT8(0u, f.verticalOk);
+    simSeconds(&f, &sc, 0.2f);
+    TEST_ASSERT_EQUAL_UINT8(1u, f.verticalOk);
+    TEST_ASSERT_EQUAL_UINT8(0u, f.vertFault);
+
+    /* one corrupt interval is not an outage */
+    Fusion_update(&f, ZERO3, 100.0f, FALSE);
+    TEST_ASSERT_EQUAL_UINT8(1u, f.verticalOk);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -884,5 +1178,12 @@ int main(void)
     RUN_TEST(test_e_hysteresis_one_second);
     RUN_TEST(test_f_quiet_stationary_unchanged);
     RUN_TEST(test_f_one_metre_per_second_climb_unchanged);
+    RUN_TEST(test_r_forced_reacquisition_in_flight_noise_does_not_loop);
+    RUN_TEST(test_r_filter_started_in_the_air_does_not_loop);
+    RUN_TEST(test_r_barometer_excursions_in_flight_noise_do_not_loop);
+    RUN_TEST(test_r_reacquisition_keeps_the_learned_barometer_bias);
+    RUN_TEST(test_r_reacquisition_zeroes_a_non_finite_barometer_bias);
+    RUN_TEST(test_r_plausibility_limits_outside_their_range_use_the_defaults);
+    RUN_TEST(test_r_invalid_ticks_drop_vertical_ok_after_0p2s);
     return UNITY_END();
 }

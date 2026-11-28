@@ -220,6 +220,33 @@
 #define FUSION_VF_BARO_RUN      (0x08u)     /* barometer reject run                 */
 #define FUSION_VF_VEL           (0x10u)     /* |velD| above FusionCal velDMax       */
 #define FUSION_VF_ACC_BIAS      (0x20u)     /* |accBiasD| above FusionCal accBiasDMax */
+#define FUSION_VF_NO_TICK       (0x40u)     /* no valid IMU tick for FUSION_INVALID_HOLD_S */
+
+/* Settling phase after a vertical re-acquisition [s]. Right after one the state
+ * is a guess and the covariance is the uncorrelated prior; the first barometer
+ * update (h = [1 0 0 1]) then pins var(pos + measB) to R = sigmaBaro^2 = 4e-4
+ * m^2 while p01 + p13 are still ~0.009, so the next update has gain K_vel ~
+ * 11 /s and an ordinary 0.43 m rotor-noise innovation moves velD by ~5 m/s --
+ * which breaches velDMax and re-acquires again, one reset every 40 ms. For this
+ * long the barometer is therefore fused with R_eff = max(sigmaBaro^2,
+ * (gateMinM / 2)^2) [m^2] (gateMinM is the gate-floor cal value, 2 m -> 1 m^2),
+ * so it cannot pin a guess to centimetres within one sample; the normal R
+ * applies afterwards. */
+#define FUSION_REACQ_SETTLE_S   (1.0f)
+#define FUSION_P_VEL_REACQ      (0.01f)
+
+/* No valid IMU tick for this long [s] drops verticalOk (reason bit 6): the
+ * status is only evaluated on valid ticks, so without it verticalOk would stay
+ * frozen at its last value through an IMU outage. */
+#define FUSION_INVALID_HOLD_S   (0.2f)
+
+/* Sane ranges of the two plausibility cal values; outside -> compiled default.
+ * FusionCal_positive() alone accepts anything up to 1e9, which would let an XCP
+ * write switch the check off. */
+#define FUSION_VEL_D_MAX_LO     (1.0f)      /* [m/s]   */
+#define FUSION_VEL_D_MAX_HI     (50.0f)
+#define FUSION_ACC_BIAS_MAX_LO  (0.1f)      /* [m/s^2] */
+#define FUSION_ACC_BIAS_MAX_HI  (5.0f)
 
 /* A barometer reject run of this many samples (0.2 s at 50 Hz) already drops
  * verticalOk -- well before the FUSION_REJECT_MAX re-acquisition (0.5 s), so a
@@ -271,6 +298,8 @@ static uint32 s_covResets;
  * alone would never see it. s_vertReasons is the OR of every reason seen since
  * the current fault episode began; s_vertCleanS is the time since the last one. */
 static uint8   s_vertEvents;
+static float32 s_vertSettleS;   /* remaining settling time after a re-acquisition [s] */
+static float32 s_invalidS;      /* time spent in invalid ticks since the last valid one [s] */
 static uint8   s_vertReasons;
 static float32 s_vertCleanS;
 
@@ -896,6 +925,7 @@ void Fusion_init(void)
      * the barometer bias state and the very quiet (2 cm) barometer, which is
      * where the shortcut loses definiteness. */
     s_chD.joseph = TRUE;
+    s_chD.p[FS_VEL][FS_VEL] = FUSION_P_VEL_REACQ;
     fusion_chanInit(&s_chN, &g_fusionCal.sigmaAccH, FUSION_SIGMA_A_H,
                     NULL_PTR, 0.0f);
     fusion_chanInit(&s_chE, &g_fusionCal.sigmaAccH, FUSION_SIGMA_A_H,
@@ -950,6 +980,8 @@ void Fusion_init(void)
     s_haveITow        = FALSE;
     s_covResets       = 0u;
     s_vertEvents      = 0u;
+    s_vertSettleS     = 0.0f;
+    s_invalidS        = 0.0f;
     s_vertReasons     = FUSION_VF_NOT_ANCHORED;
     s_vertCleanS      = 0.0f;
 
@@ -1078,9 +1110,31 @@ static float32 fusion_baroDown(void)
 /* The vertical channel is numerically unusable (health check or a failed
  * update). Re-acquire all of it from the raw barometer and COUNT it: a fault
  * that is repaired silently is a fault nobody ever looks at. */
+static void fusion_reacquireD(float32 z)
+{
+    /* The barometer measures pos + measB (h = [1 0 0 1]), so with measB kept the
+     * position that satisfies the barometer equation is pos = z - measB. The
+     * measB MEAN is the GNSS-learned split and has nothing to do with the fault
+     * that forced this, so it is kept when it is inside its physical band (NaN
+     * and out-of-band -> 0); only its variance goes back to the prior with the
+     * rest of P. Resetting it to 0 stepped posD by that bias (4.3 m in the
+     * flight-2 replay). */
+    float32 mb = s_chD.x[FS_MEASB];
+
+    if (!((mb > -FUSION_MEASB_MAX) && (mb < FUSION_MEASB_MAX)))
+    {
+        mb = 0.0f;
+    }
+
+    fusion_chanReacquire(&s_chD, z - mb);
+    s_chD.x[FS_MEASB] = mb;
+    s_chD.p[FS_VEL][FS_VEL] = FUSION_P_VEL_REACQ;
+    s_vertSettleS     = FUSION_REACQ_SETTLE_S;
+}
+
 static void fusion_faultD(void)
 {
-    fusion_chanReacquire(&s_chD, fusion_baroDown());
+    fusion_reacquireD(fusion_baroDown());
     s_covResets++;
     s_vertEvents |= FUSION_VF_COV;
 }
@@ -1138,7 +1192,21 @@ static void fusion_correctBaro(void)
     const float32 gs = FusionCal_positive(g_fusionCal.gateSigmaSq, 0.0f,
                                           FUSION_GATE_SIGMA_SQ);
     float32 y = 0.0f;
-    const uint8 result = fusion_chanUpdate(&s_chD, h, z, sb * sb, gs, gm * gm, &y);
+    float32 r = sb * sb;
+    uint8   result;
+
+    if (s_vertSettleS > 0.0f)
+    {
+        /* settling phase, see FUSION_REACQ_SETTLE_S */
+        const float32 rSettle = (0.5f * gm) * (0.5f * gm);
+
+        if (rSettle > r)
+        {
+            r = rSettle;
+        }
+    }
+
+    result = fusion_chanUpdate(&s_chD, h, z, r, gs, gm * gm, &y);
 
     if (result == FUSION_UPD_ACCEPTED)
     {
@@ -1159,28 +1227,15 @@ static void fusion_correctBaro(void)
         if (s_chD.rejectRun >= FUSION_REJECT_MAX)
         {
             /* Half a second of unbroken disagreement. The barometer is not the
-             * one that is wrong: re-acquire from it and start over. */
-            /* Reset the WHOLE state, not part of it.
+             * one that is wrong: re-acquire from it and start over.
              *
-             * fusion_chanResetCov() puts every variance back to its prior,
-             * measBias included. Keeping the measBias MEAN while resetting its
-             * VARIANCE leaves the state incoherent: the covariance says "I
-             * know only the prior" while the mean still carries an accumulated
-             * estimate. A Kalman state is (mean, covariance) together.
-             *
-             * Measured cost of getting this wrong: a corrupt burst drove the
-             * barometer offset to +2125 m, and because every re-acquisition
-             * faithfully preserved it, d settled at -2125 m against a true 0.
-             * The observable SUM (d + measBias) stayed correct to a
-             * millimetre, so the filter looked perfectly healthy while the
-             * value everything actually reads was 2 km wrong.
-             *
-             * The cost of doing it this way is real but recoverable: measBias
-             * is estimated from the barometer AND GNSS altitude, so this
-             * discards GNSS-derived knowledge because the barometer
-             * misbehaved. GNSS re-anchors it. An unbounded split does not
-             * recover on its own. */
-            fusion_chanReacquire(&s_chD, z);
+             * The WHOLE state is re-acquired (mean and covariance together --
+             * a half reset leaves the state incoherent), with one exception:
+             * the barometer-bias mean is KEPT, see fusion_reacquireD. The
+             * 2026-08 failure that once justified zeroing it (a corrupt burst
+             * drove it to +2125 m) is now handled by fusion_boundMeasBias,
+             * which holds it inside +/-FUSION_MEASB_MAX. */
+            fusion_reacquireD(z);
             s_navState.resets++;
             s_vertEvents |= FUSION_VF_BARO_RUN;
         }
@@ -1391,14 +1446,22 @@ static void fusion_correctGnss(void)
  *
  * Cost: three FusionCal reads, one fusion_chanHealthy (about 100 compares), a
  * handful of compares -- under 1 us per tick at 200 MHz. */
+/* \return v when lo <= v <= hi (false for NaN), else def. */
+static float32 fusion_calInRange(float32 v, float32 lo, float32 hi, float32 def)
+{
+    return ((v >= lo) && (v <= hi)) ? v : def;
+}
+
 static void fusion_vertStatus(float32 dt)
 {
     const float32 gm      = FusionCal_positive(g_fusionCal.gateMinM, 0.0f,
                                                FUSION_GATE_MIN_M);
-    const float32 velMax  = FusionCal_positive(g_fusionCal.velDMax, 0.0f,
-                                               FCAL_VEL_D_MAX);
-    const float32 biasMax = FusionCal_positive(g_fusionCal.accBiasDMax, 0.0f,
-                                               FCAL_ACC_BIAS_D_MAX);
+    const float32 velMax  = fusion_calInRange(g_fusionCal.velDMax,
+                                              FUSION_VEL_D_MAX_LO, FUSION_VEL_D_MAX_HI,
+                                              FCAL_VEL_D_MAX);
+    const float32 biasMax = fusion_calInRange(g_fusionCal.accBiasDMax,
+                                              FUSION_ACC_BIAS_MAX_LO, FUSION_ACC_BIAS_MAX_HI,
+                                              FCAL_ACC_BIAS_D_MAX);
     uint8 now = s_vertEvents;
 
     s_vertEvents = 0u;
@@ -1406,7 +1469,7 @@ static void fusion_vertStatus(float32 dt)
     /* NaN-safe: "not inside the limit" is true for NaN. */
     if (!(fabsf(s_chD.x[FS_VEL]) <= velMax))
     {
-        fusion_chanReacquire(&s_chD, fusion_baroDown());
+        fusion_reacquireD(fusion_baroDown());
         s_navState.resets++;
         now |= FUSION_VF_VEL;
     }
@@ -1465,6 +1528,12 @@ void Fusion_update(FusionValues *fusion, const float32 accNed[3], float32 dt, bo
         s_navState.a_N = aN;
         s_navState.a_E = aE;
         s_navState.a_D = aD;
+
+        s_invalidS = 0.0f;
+        if (s_vertSettleS > 0.0f)
+        {
+            s_vertSettleS -= dt;
+        }
 
         if (fusion_chanPredict(&s_chD, aD, dt) == FALSE)
         {
@@ -1527,6 +1596,20 @@ void Fusion_update(FusionValues *fusion, const float32 accNed[3], float32 dt, bo
     }
     else
     {
+        /* Time without a valid tick; a nonsense dt counts as one nominal 1 kHz
+         * tick (1 ms) so one corrupt interval cannot trip the hold by itself.
+         * verticalOk is only evaluated on valid ticks, so an outage has to be
+         * noticed here (reason bit 6). */
+        s_invalidS += ((dt > FUSION_DT_MIN) && (dt < FUSION_DT_MAX)) ? dt : 0.001f;
+
+        if (s_invalidS > FUSION_INVALID_HOLD_S)
+        {
+            s_vertReasons |= FUSION_VF_NO_TICK;
+            s_vertCleanS   = 0.0f;
+            s_navState.verticalOk = 0u;
+            s_navState.vertFault  = s_vertReasons;
+        }
+
         /* Freeze rather than integrate a stale sample or a nonsense interval.
          * The first call after boot lands here: dt is then whatever the STM
          * counter held, up to 42.9 s, and integrating that would put the
