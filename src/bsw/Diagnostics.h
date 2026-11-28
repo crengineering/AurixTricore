@@ -127,7 +127,7 @@ typedef struct
 #define DIAG_VEXT_UNDERVOLT     0x00000100u     /* bit 8  */
 #define DIAG_VEXT_OVERVOLT      0x00000200u     /* bit 9  */
 #define DIAG_TEMP_IMPLAUSIBLE   0x00000400u     /* bit 10 */
-#define DIAG_UART_DISCONNECTED  0x00000800u     /* bit 11 */
+/* bit 11 (0x00000800) is free: UART link disconnected until fw 1.19.36 */
 #define DIAG_NVM_FAULT          0x00001000u     /* bit 12 */
 
 /* Peripheral faults, maintained by PeriphDiag.c. The bus bits are shared by

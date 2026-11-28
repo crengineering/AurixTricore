@@ -783,10 +783,6 @@
       "name": "Diag_TempImplausible",
       "desc": "delta DTS/DTSC above tempDeltaMax"
     },
-    "DIAG_UART_DISCONNECTED": {
-      "name": "Diag_UartDisconnected",
-      "desc": "no UART heartbeat from PC GUI for > 2 s"
-    },
     "DIAG_NVM_FAULT": {
       "name": "Diag_NvmFault",
       "desc": "NVM corrupt at boot or last save failed"

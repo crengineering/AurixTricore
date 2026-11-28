@@ -75,23 +75,16 @@ void Uart_printHexByte(uint8 v)
     Uart_print(buf);
 }
 
-boolean Uart_heartbeatReceived(void)
+void Uart_discardRx(void)
 {
-    boolean received = FALSE;
-
-    /* Poll-only RX: no interrupt, no software buffer. The 16-entry hardware
-     * FIFO may overflow between calls — irrelevant, only the heartbeat
-     * counts. Everything else (especially 0x00 break garbage from an
-     * unplugged, unpowered USB bridge) is discarded. */
+    /* Poll-only RX: no interrupt, no software buffer. Nothing received is
+     * used; the 16-entry hardware FIFO is emptied so that it does not sit
+     * full (0x00 break garbage from an unplugged, unpowered USB bridge, or
+     * the heartbeat byte an older GUI still sends). */
     while (IfxAsclin_getRxFifoFillLevel(&MODULE_ASCLIN0) > 0u)
     {
-        if ((IfxAsclin_readRxData(&MODULE_ASCLIN0) & 0xFFu) == UART_HEARTBEAT_BYTE)
-        {
-            received = TRUE;
-        }
+        (void)IfxAsclin_readRxData(&MODULE_ASCLIN0);
     }
-
-    return received;
 }
 
 void Uart_println(const char *str)

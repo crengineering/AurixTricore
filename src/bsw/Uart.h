@@ -23,17 +23,13 @@ void Uart_println(const char *str);
  *  register or raw byte goes through this helper. */
 void Uart_printHexByte(uint8 v);
 
-/** Heartbeat byte the PC GUI sends every 500 ms ('H'). Only this value counts
- *  as link activity: an unplugged USB bridge pulls the RX line low (break),
- *  which floods the FIFO with 0x00 garbage frames. */
-#define UART_HEARTBEAT_BYTE 0x48u
 
 /* UART speed rates */
 #define UART_SPEED_38400   38400.0f
 #define UART_SPEED_115200 115200.0f
 
-/** Drain the hardware RX FIFO; TRUE if a heartbeat byte arrived since the
- *  last call. Used as link-alive detector for the UART-link diagnosis. */
-boolean Uart_heartbeatReceived(void);
+/** Empty the hardware RX FIFO and throw the bytes away. Nothing is received
+ *  over UART any more (the UART-link diagnosis was removed in fw 1.19.37). */
+void Uart_discardRx(void);
 
 #endif /* UART_H */
