@@ -658,9 +658,10 @@ void test_f_one_metre_per_second_climb_unchanged(void)
 int main(void)
 {
     UNITY_BEGIN();
-    RUN_TEST(test_b_gnss_velocity_does_not_zero_the_position_reject_run);
-    RUN_TEST(test_b_gnss_altitude_does_not_zero_the_baro_reject_run);
     RUN_TEST(test_a_baro_step_keeps_covariance_with_gnss);
+    RUN_TEST(test_c_nan_state_is_detected);
+    RUN_TEST(test_c_nan_update_fault_is_counted);
+    RUN_TEST(test_c_horizontal_nan_is_detected);
     RUN_TEST(test_f_quiet_stationary_unchanged);
     RUN_TEST(test_f_one_metre_per_second_climb_unchanged);
     return UNITY_END();

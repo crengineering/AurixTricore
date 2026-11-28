@@ -191,6 +191,20 @@
 #define FUSION_DEG_TO_RAD       (0.017453293f)
 #define FUSION_1E7_TO_DEG       (1.0e-7f)
 
+/* Outcome of one scalar measurement update (fusion_chanUpdate). A FAULT is not a
+ * rejection: it means the filter's own numbers are unusable (S not positive,
+ * NaN innovation), so no measurement can be judged against them -- the caller
+ * must re-acquire, never carry on. */
+#define FUSION_UPD_REJECTED     (0u)
+#define FUSION_UPD_ACCEPTED     (1u)
+#define FUSION_UPD_FAULT        (2u)
+
+/* A covariance element or state outside +/- this is treated as not finite. It
+ * is a detection limit, not a physical bound: real elements stay below
+ * FUSION_P_MAX (1e6) times a small factor, and float32 overflows at 3.4e38, so
+ * 1e30 catches NaN, both infinities and any element on its way there. */
+#define FUSION_FINITE_LIM       (1.0e30f)
+
 /* State indices, shared by all three channels. */
 #define FS_POS      (0u)
 #define FS_VEL      (1u)
@@ -329,6 +343,80 @@ static void fusion_chanClampCov(Fusion_Chan *ch)
     }
 }
 
+/* Is every number of this channel usable? TRUE only when all four states and
+ * all sixteen covariance elements are finite and the four variances are
+ * positive. Every test is a POSITIVE one -- "is it inside the band" -- so NaN,
+ * which compares false against everything, fails it; written as "<= 0" it
+ * would pass, which is exactly how a NaN in the barometer-bias row survived
+ * for 12 s of flight 2 (2026-11-28) with every counter at zero.
+ *
+ * The measurement-bias variance of a channel WITHOUT a relative sensor (north,
+ * east) is a permanent exact zero, so for those the test is ">= 0".
+ *
+ * Cost: 4 + 16 range tests (two compares each) and 4 sign tests per channel
+ * and tick, no divide, no branch worth mispredicting -- about 100 compares,
+ * well under 1 us at 200 MHz. */
+static boolean fusion_chanHealthy(const Fusion_Chan *ch)
+{
+    boolean ok = TRUE;
+    uint8   i;
+    uint8   j;
+
+    for (i = 0u; i < FS_N; i++)
+    {
+        if (!((ch->x[i] > -FUSION_FINITE_LIM) && (ch->x[i] < FUSION_FINITE_LIM)))
+        {
+            ok = FALSE;
+        }
+
+        for (j = 0u; j < FS_N; j++)
+        {
+            if (!((ch->p[i][j] > -FUSION_FINITE_LIM) && (ch->p[i][j] < FUSION_FINITE_LIM)))
+            {
+                ok = FALSE;
+            }
+        }
+    }
+
+    if (!((ch->p[FS_POS][FS_POS] > 0.0f) && (ch->p[FS_VEL][FS_VEL] > 0.0f)
+          && (ch->p[FS_ACCB][FS_ACCB] > 0.0f)))
+    {
+        ok = FALSE;
+    }
+
+    if (ch->sigmaMeasRw != NULL_PTR)
+    {
+        if (!(ch->p[FS_MEASB][FS_MEASB] > 0.0f))
+        {
+            ok = FALSE;
+        }
+    }
+    else if (!(ch->p[FS_MEASB][FS_MEASB] >= 0.0f))
+    {
+        ok = FALSE;
+    }
+    else
+    {
+        /* north/east: the bias variance is exactly zero by design */
+    }
+
+    return ok;
+}
+
+/* Throw the whole channel away and start again from one position: the state is
+ * [pos, 0, 0, 0] and the covariance is the prior. A Kalman state is (mean,
+ * covariance) together -- resetting one without the other leaves it incoherent
+ * (see the long note in fusion_correctBaro for what that cost once). */
+static void fusion_chanReacquire(Fusion_Chan *ch, float32 pos)
+{
+    ch->x[FS_POS]   = pos;
+    ch->x[FS_VEL]   = 0.0f;
+    ch->x[FS_ACCB]  = 0.0f;
+    ch->x[FS_MEASB] = 0.0f;
+    fusion_chanResetCov(ch);
+    ch->rejectRun   = 0u;
+}
+
 static void fusion_chanInit(Fusion_Chan *ch, volatile const float32 *sigmaA,
                             float32 sigmaADefault,
                             volatile const float32 *sigmaMeasRw, float32 pMeasB)
@@ -352,13 +440,17 @@ static void fusion_chanInit(Fusion_Chan *ch, volatile const float32 *sigmaA,
 
 /* Predict: move the state forward, then grow the covariance.
  *
+ * \return FALSE when the channel failed the numerical health check; the caller
+ * re-acquires it and counts a covariance reset (this routine cannot: it does
+ * not know where the channel's reference position is).
+ *
  * The model is constant acceleration with an unknown constant offset:
  *   pos' = pos + vel*dt + (a - accBias)*dt^2/2
  *   vel' = vel        + (a - accBias)*dt
  * so the state-transition matrix carries the bias into both, with a minus
  * sign. That coupling is the whole point — it is what lets a position sensor
  * that never sees acceleration nevertheless work out the accelerometer offset. */
-static void fusion_chanPredict(Fusion_Chan *ch, float32 a, float32 dt)
+static boolean fusion_chanPredict(Fusion_Chan *ch, float32 a, float32 dt)
 {
     const float32 dt2  = dt * dt;
     /* Process noise is read from the calibration block every tick. ch->sigmaA
@@ -389,6 +481,7 @@ static void fusion_chanPredict(Fusion_Chan *ch, float32 a, float32 dt)
                        : 0.0f;
     const float32 f33  = (tau > 0.0f) ? (1.0f - (dt / tau)) : 1.0f;
     const float32 aEff = a - ch->x[FS_ACCB];
+    boolean healthy = TRUE;
     float32 t[FS_N][FS_N];
     uint8   i;
     uint8   j;
@@ -455,14 +548,15 @@ static void fusion_chanPredict(Fusion_Chan *ch, float32 a, float32 dt)
      * have saved the filter never fires. Catch it here, at the one place every
      * channel passes through on every tick.
      *
-     * The comparison is written as "not greater than zero" on purpose: that is
-     * TRUE for NaN, where "less than or equal" would be false. */
-    if (!((ch->p[FS_POS][FS_POS] > 0.0f) && (ch->p[FS_VEL][FS_VEL] > 0.0f)))
+     * The checks are written as "not greater than zero" / "not inside the
+     * band" on purpose: that is TRUE for NaN, where "less than or equal" would
+     * be false. See fusion_chanHealthy for what is tested -- all four states,
+     * all 16 covariance elements and all four variances; this used to look at
+     * p00 and p11 only. */
+    if (fusion_chanHealthy(ch) == FALSE)
     {
-        /* Negative or NaN. Not saturation — corruption. */
-        fusion_chanResetCov(ch);
-        ch->rejectRun = 0u;
-        s_covResets++;
+        /* Negative, NaN or infinite. Not saturation -- corruption. */
+        healthy = FALSE;
     }
     else if ((ch->p[FS_POS][FS_POS] > FUSION_P_MAX)
              || (ch->p[FS_VEL][FS_VEL] > FUSION_P_MAX))
@@ -480,6 +574,28 @@ static void fusion_chanPredict(Fusion_Chan *ch, float32 a, float32 dt)
     {
         /* covariance is finite and positive */
     }
+
+    return healthy;
+}
+
+/* Is this a number the filter can safely use?
+ *
+ * TRUE only for a finite value inside a physically sensible band. Written as a
+ * positive test on both sides on purpose: every comparison against NaN is
+ * FALSE, so NaN fails it, and the bounds reject both infinities.
+ *
+ * This exists because a NaN measurement is invisible to every other guard.
+ * The outlier gate cannot catch it -- "is this innovation too large" is false
+ * for NaN, so it is not an outlier. The covariance health check does not catch
+ * it either, because P stays perfectly finite while the STATE goes NaN.
+ * Measured: 2000 NaN barometer samples left every state NaN with zero
+ * rejections, zero resets and zero health-check trips. Nothing noticed.
+ *
+ * So bad measurements have to be stopped at the door, before they reach any
+ * arithmetic. */
+static boolean fusion_usable(float32 v, float32 limit)
+{
+    return ((v > -limit) && (v < limit)) ? TRUE : FALSE;
 }
 
 /* One scalar measurement update. h selects which linear combination of the
@@ -487,8 +603,13 @@ static void fusion_chanPredict(Fusion_Chan *ch, float32 a, float32 dt)
  * (h = [1,0,0,0]), a relative one carrying a bias (h = [1,0,0,1]) and a
  * velocity fix (h = [0,1,0,0]).
  *
- * \return TRUE if the sample passed the gate and was fused. */
-static boolean fusion_chanUpdate(Fusion_Chan *ch, const float32 h[FS_N],
+ * \return FUSION_UPD_ACCEPTED if the sample passed the gate and was fused,
+ * FUSION_UPD_REJECTED if the gate turned it away, FUSION_UPD_FAULT if the
+ * filter's own numbers are unusable (S not positive -- true for NaN -- or an
+ * innovation that is not finite, i.e. a NaN or absurd state): nothing was
+ * fused and the caller must re-acquire. A fault used to fall through a branch
+ * that fused nothing and counted nothing, for ever. */
+static uint8 fusion_chanUpdate(Fusion_Chan *ch, const float32 h[FS_N],
                                  float32 z, float32 r, float32 gateSq,
                                  float32 gateMinSq, float32 *innovOut)
 {
@@ -497,7 +618,7 @@ static boolean fusion_chanUpdate(Fusion_Chan *ch, const float32 h[FS_N],
     float32 s  = r;
     float32 y;
     float32 threshold;
-    boolean accepted = FALSE;
+    uint8   result = FUSION_UPD_REJECTED;
     uint8   i;
     uint8   j;
 
@@ -518,58 +639,66 @@ static boolean fusion_chanUpdate(Fusion_Chan *ch, const float32 h[FS_N],
     y = z - hx;
     *innovOut = y;
 
-    threshold = gateSq * s;
-
-    if (threshold < gateMinSq)
+    /* Fault first, before the gate: with S <= 0 or a non-finite y the gate
+     * threshold is meaningless (NaN compares false, so it would wave the
+     * sample through; a negative S makes it the floor and "rejects" it). The
+     * innovation is published as 0 -- a NaN there would poison every logger. */
+    if ((!(s > 0.0f)) || (fusion_usable(y, FUSION_INPUT_MAX) == FALSE))
     {
-        /* The statistical gate has closed tighter than physical sense allows —
-         * see FUSION_GATE_MIN_M. Use the floor instead. */
-        threshold = gateMinSq;
+        *innovOut = 0.0f;
+        result    = FUSION_UPD_FAULT;
     }
     else
     {
-        /* the covariance-derived gate is the wider of the two */
-    }
+        threshold = gateSq * s;
 
-    if ((y * y) > threshold)
-    {
-        /* Rejected. NOT counted here: a reject run is only meaningful per
-         * SENSOR, and this routine serves several on one channel (the
-         * barometer and GNSS altitude on DOWN; GNSS position and velocity on
-         * NORTH/EAST). The old shared counter was zeroed by every accepted
-         * GNSS fix, so a barometer that was wrong for good never reached
-         * FUSION_REJECT_MAX -- flight 2, 2026-11-28. The callers count. */
-    }
-    else if (s > 0.0f)
-    {
-        const float32 recipS = 1.0f / s;
-
-        for (i = 0u; i < FS_N; i++)
+        if (threshold < gateMinSq)
         {
-            ch->x[i] += (ph[i] * recipS) * y;
+            /* The statistical gate has closed tighter than physical sense
+             * allows — see FUSION_GATE_MIN_M. Use the floor instead. */
+            threshold = gateMinSq;
+        }
+        else
+        {
+            /* the covariance-derived gate is the wider of the two */
         }
 
-        /* P -= K * (H*P). Written as an outer product of ph with itself over
-         * s, which is symmetric by construction — so the covariance cannot
-         * drift out of symmetry however long this runs. */
-        for (i = 0u; i < FS_N; i++)
+        if ((y * y) > threshold)
         {
-            for (j = 0u; j < FS_N; j++)
+            /* Rejected. NOT counted here: a reject run is only meaningful per
+             * SENSOR, and this routine serves several on one channel (the
+             * barometer and GNSS altitude on DOWN; GNSS position and velocity
+             * on NORTH/EAST). The old shared counter was zeroed by every
+             * accepted GNSS fix, so a barometer that was wrong for good never
+             * reached FUSION_REJECT_MAX -- flight 2, 2026-11-28. The callers
+             * count. */
+        }
+        else
+        {
+            const float32 recipS = 1.0f / s;     /* s > 0 was tested above */
+
+            for (i = 0u; i < FS_N; i++)
             {
-                ch->p[i][j] -= (ph[i] * ph[j]) * recipS;
+                ch->x[i] += (ph[i] * recipS) * y;
             }
+
+            /* P -= K * (H*P). Written as an outer product of ph with itself
+             * over s, which is symmetric by construction — so the covariance
+             * cannot drift out of symmetry however long this runs. */
+            for (i = 0u; i < FS_N; i++)
+            {
+                for (j = 0u; j < FS_N; j++)
+                {
+                    ch->p[i][j] -= (ph[i] * ph[j]) * recipS;
+                }
+            }
+
+            ch->anchored = TRUE;
+            result       = FUSION_UPD_ACCEPTED;
         }
-
-        ch->anchored = TRUE;
-        accepted     = TRUE;
-    }
-    else
-    {
-        /* S <= 0 is numerically impossible for a valid covariance; refuse to
-         * divide by it rather than propagate a NaN through the whole filter. */
     }
 
-    return accepted;
+    return result;
 }
 
 /* Hold the unobservable split inside physical bounds.
@@ -713,26 +842,6 @@ void Fusion_init(void)
     s_navState.vertFault    = 0u;
 }
 
-/* Is this a number the filter can safely use?
- *
- * TRUE only for a finite value inside a physically sensible band. Written as a
- * positive test on both sides on purpose: every comparison against NaN is
- * FALSE, so NaN fails it, and the bounds reject both infinities.
- *
- * This exists because a NaN measurement is invisible to every other guard.
- * The outlier gate cannot catch it -- "is this innovation too large" is false
- * for NaN, so it is not an outlier. The covariance health check does not catch
- * it either, because P stays perfectly finite while the STATE goes NaN.
- * Measured: 2000 NaN barometer samples left every state NaN with zero
- * rejections, zero resets and zero health-check trips. Nothing noticed.
- *
- * So bad measurements have to be stopped at the door, before they reach any
- * arithmetic. */
-static boolean fusion_usable(float32 v, float32 limit)
-{
-    return ((v > -limit) && (v < limit)) ? TRUE : FALSE;
-}
-
 /* Clamp an acceleration input to the physically possible. */
 static float32 fusion_clampAcc(float32 a)
 {
@@ -811,6 +920,60 @@ static boolean gnssLatch_get(GnssLatch_t *out)
     return ok;
 }
 
+/* d [m] straight from the last consumed barometer sample: NED, so the
+ * barometer, which counts UP, enters with a minus sign. */
+static float32 fusion_baroDown(void)
+{
+    return -(s_baroAlt - s_baroRef);
+}
+
+/* The vertical channel is numerically unusable (health check or a failed
+ * update). Re-acquire all of it from the raw barometer and COUNT it: a fault
+ * that is repaired silently is a fault nobody ever looks at. */
+static void fusion_faultD(void)
+{
+    fusion_chanReacquire(&s_chD, fusion_baroDown());
+    s_covResets++;
+}
+
+/* Metres north/east of the tangent-plane origin for the last consumed fix, or
+ * zero before an origin exists. The difference is taken in the receiver's
+ * native 1e-7 degree integers before anything becomes a float: float32 holds
+ * only about seven digits, so converting first would quantise the latitude to
+ * roughly 0.4 m and throw away most of what the receiver is telling us. */
+static void fusion_gnssNE(float32 *zN, float32 *zE)
+{
+    if (s_originOk != FALSE)
+    {
+        /* The differences are named rather than cast in place: MISRA 10.8
+         * forbids casting a composite expression to a wider type, and naming
+         * them also makes it obvious that the subtraction happens in the
+         * receiver's integers, which is the whole point. */
+        const sint32 dLat = s_gnssLat - s_originLat;
+        const sint32 dLon = s_gnssLon - s_originLon;
+
+        *zN = (float32)dLat * FUSION_1E7_TO_DEG * FUSION_M_PER_DEG_LAT;
+        *zE = (float32)dLon * FUSION_1E7_TO_DEG * s_mPerDegLon;
+    }
+    else
+    {
+        *zN = 0.0f;
+        *zE = 0.0f;
+    }
+}
+
+/* A horizontal channel is numerically unusable: re-acquire it from the last
+ * GNSS position and count it. north selects the channel. */
+static void fusion_faultH(Fusion_Chan *ch, boolean north)
+{
+    float32 zN;
+    float32 zE;
+
+    fusion_gnssNE(&zN, &zE);
+    fusion_chanReacquire(ch, (north != FALSE) ? zN : zE);
+    s_covResets++;
+}
+
 /* Correct the DOWN channel with the latched barometer sample. */
 static void fusion_correctBaro(void)
 {
@@ -818,7 +981,7 @@ static void fusion_correctBaro(void)
      * weather has done to the reference since boot, which is the measBias
      * state. h therefore has a 1 in both slots. */
     static const float32 h[FS_N] = { 1.0f, 0.0f, 0.0f, 1.0f };
-    const float32 z = -(s_baroAlt - s_baroRef);   /* NED: baro counts UP */
+    const float32 z = fusion_baroDown();
     const float32 sb = FusionCal_positive(g_fusionCal.sigmaBaro, 0.0f,
                                           FUSION_SIGMA_BARO);
     const float32 gm = FusionCal_positive(g_fusionCal.gateMinM, 0.0f,
@@ -826,11 +989,17 @@ static void fusion_correctBaro(void)
     const float32 gs = FusionCal_positive(g_fusionCal.gateSigmaSq, 0.0f,
                                           FUSION_GATE_SIGMA_SQ);
     float32 y = 0.0f;
+    const uint8 result = fusion_chanUpdate(&s_chD, h, z, sb * sb, gs, gm * gm, &y);
 
-    if (fusion_chanUpdate(&s_chD, h, z, sb * sb, gs, gm * gm, &y) != FALSE)
+    if (result == FUSION_UPD_ACCEPTED)
     {
         s_navState.innov = y;
         s_chD.rejectRun  = 0u;
+    }
+    else if (result == FUSION_UPD_FAULT)
+    {
+        s_navState.innov = 0.0f;
+        fusion_faultD();
     }
     else
     {
@@ -862,12 +1031,7 @@ static void fusion_correctBaro(void)
              * discards GNSS-derived knowledge because the barometer
              * misbehaved. GNSS re-anchors it. An unbounded split does not
              * recover on its own. */
-            s_chD.x[FS_POS]   = z;
-            s_chD.x[FS_VEL]   = 0.0f;
-            s_chD.x[FS_ACCB]  = 0.0f;
-            s_chD.x[FS_MEASB] = 0.0f;
-            fusion_chanResetCov(&s_chD);
-            s_chD.rejectRun  = 0u;
+            fusion_chanReacquire(&s_chD, z);
             s_navState.resets++;
         }
         else
@@ -890,6 +1054,8 @@ static void fusion_correctGnss(void)
     float32 headRad;
     float32 yN = 0.0f;
     float32 yE = 0.0f;
+    uint8   rN;
+    uint8   rE;
     boolean okN;
     boolean okE;
 
@@ -942,27 +1108,15 @@ static void fusion_correctGnss(void)
         /* origin already established */
     }
 
-    /* Position, as metres from the origin on the tangent plane. The difference
-     * is taken in the receiver's native 1e-7 degree integers before anything
-     * becomes a float: float32 holds only about seven digits, so converting
-     * first would quantise the latitude to roughly 0.4 m and throw away most
-     * of what the receiver is telling us. */
-    {
-        /* The differences are named rather than cast in place: MISRA 10.8
-         * forbids casting a composite expression to a wider type, and naming
-         * them also makes it obvious that the subtraction happens in the
-         * receiver's integers, which is the whole point. */
-        const sint32 dLat = s_gnssLat - s_originLat;
-        const sint32 dLon = s_gnssLon - s_originLon;
+    /* Position, as metres from the origin on the tangent plane. */
+    fusion_gnssNE(&zN, &zE);
 
-        zN = (float32)dLat * FUSION_1E7_TO_DEG * FUSION_M_PER_DEG_LAT;
-        zE = (float32)dLon * FUSION_1E7_TO_DEG * s_mPerDegLon;
-    }
-
-    okN = fusion_chanUpdate(&s_chN, hPos, zN, rPos, FUSION_GNSS_GATE_K * FUSION_GNSS_GATE_K,
-                            gateMinSq, &yN);
-    okE = fusion_chanUpdate(&s_chE, hPos, zE, rPos, FUSION_GNSS_GATE_K * FUSION_GNSS_GATE_K,
-                            gateMinSq, &yE);
+    rN = fusion_chanUpdate(&s_chN, hPos, zN, rPos, FUSION_GNSS_GATE_K * FUSION_GNSS_GATE_K,
+                           gateMinSq, &yN);
+    rE = fusion_chanUpdate(&s_chE, hPos, zE, rPos, FUSION_GNSS_GATE_K * FUSION_GNSS_GATE_K,
+                           gateMinSq, &yE);
+    okN = (rN == FUSION_UPD_ACCEPTED) ? TRUE : FALSE;
+    okE = (rE == FUSION_UPD_ACCEPTED) ? TRUE : FALSE;
 
     s_navState.innovN = yN;
     s_navState.innovE = yE;
@@ -971,6 +1125,17 @@ static void fusion_correctGnss(void)
      * velocity update below must not zero them (see fusion_chanUpdate). */
     s_chN.rejectRun = (okN != FALSE) ? 0u : (s_chN.rejectRun + 1u);
     s_chE.rejectRun = (okE != FALSE) ? 0u : (s_chE.rejectRun + 1u);
+
+    /* A failed update leaves the channel unusable: re-acquire it. The position
+     * update is not re-run -- the next fix does that. */
+    if (rN == FUSION_UPD_FAULT)
+    {
+        fusion_faultH(&s_chN, TRUE);
+    }
+    if (rE == FUSION_UPD_FAULT)
+    {
+        fusion_faultH(&s_chE, FALSE);
+    }
 
     if ((okN != FALSE) && (okE != FALSE))
     {
@@ -987,18 +1152,8 @@ static void fusion_correctGnss(void)
             /* Same rule as the vertical channel: the covariance is going back
              * to its prior, so the mean must too -- all of it. These were
              * leaving accBias untouched. */
-            s_chN.x[FS_POS]   = zN;
-            s_chE.x[FS_POS]   = zE;
-            s_chN.x[FS_VEL]   = 0.0f;
-            s_chE.x[FS_VEL]   = 0.0f;
-            s_chN.x[FS_ACCB]  = 0.0f;
-            s_chE.x[FS_ACCB]  = 0.0f;
-            s_chN.x[FS_MEASB] = 0.0f;
-            s_chE.x[FS_MEASB] = 0.0f;
-            fusion_chanResetCov(&s_chN);
-            fusion_chanResetCov(&s_chE);
-            s_chN.rejectRun = 0u;
-            s_chE.rejectRun = 0u;
+            fusion_chanReacquire(&s_chN, zN);
+            fusion_chanReacquire(&s_chE, zE);
         }
         else
         {
@@ -1026,10 +1181,16 @@ static void fusion_correctGnss(void)
         /* Published rather than discarded: without these the velocity NIS
          * (var(y)/(P+R)) cannot be computed, and the velocity channel is
          * exactly the one the PSD reparametrisation above retunes. */
-        (void)fusion_chanUpdate(&s_chN, hVel, vN, rVel, FUSION_GATE_SIGMA_SQ,
-                                gateMinVelSq, &yvN);
-        (void)fusion_chanUpdate(&s_chE, hVel, vE, rVel, FUSION_GATE_SIGMA_SQ,
-                                gateMinVelSq, &yvE);
+        if (fusion_chanUpdate(&s_chN, hVel, vN, rVel, FUSION_GATE_SIGMA_SQ,
+                              gateMinVelSq, &yvN) == FUSION_UPD_FAULT)
+        {
+            fusion_faultH(&s_chN, TRUE);
+        }
+        if (fusion_chanUpdate(&s_chE, hVel, vE, rVel, FUSION_GATE_SIGMA_SQ,
+                              gateMinVelSq, &yvE) == FUSION_UPD_FAULT)
+        {
+            fusion_faultH(&s_chE, FALSE);
+        }
 
         s_navState.innovVelN = yvN;
         s_navState.innovVelE = yvE;
@@ -1047,9 +1208,12 @@ static void fusion_correctGnss(void)
         const float32 sigma = hAcc * 2.0f;
         float32 yd = 0.0f;
 
-        (void)fusion_chanUpdate(&s_chD, hPos, zD, sigma * sigma,
-                                FUSION_GNSS_GATE_K * FUSION_GNSS_GATE_K,
-                                gateMinSq, &yd);
+        if (fusion_chanUpdate(&s_chD, hPos, zD, sigma * sigma,
+                              FUSION_GNSS_GATE_K * FUSION_GNSS_GATE_K,
+                              gateMinSq, &yd) == FUSION_UPD_FAULT)
+        {
+            fusion_faultD();
+        }
     }
 
     s_navState.horizontalOk = (s_chN.anchored != FALSE) ? 1u : 0u;
@@ -1070,9 +1234,18 @@ void Fusion_update(FusionValues *fusion, const float32 accNed[3], float32 dt, bo
         s_navState.a_E = aE;
         s_navState.a_D = aD;
 
-        fusion_chanPredict(&s_chD, aD, dt);
-        fusion_chanPredict(&s_chN, aN, dt);
-        fusion_chanPredict(&s_chE, aE, dt);
+        if (fusion_chanPredict(&s_chD, aD, dt) == FALSE)
+        {
+            fusion_faultD();
+        }
+        if (fusion_chanPredict(&s_chN, aN, dt) == FALSE)
+        {
+            fusion_faultH(&s_chN, TRUE);
+        }
+        if (fusion_chanPredict(&s_chE, aE, dt) == FALSE)
+        {
+            fusion_faultH(&s_chE, FALSE);
+        }
 
         {
             BaroLatch_t baroSnap;
