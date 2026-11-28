@@ -87,6 +87,12 @@ For any sequence of predict and update steps, with any admissible inputs:
   corrupt measurements, the estimator must return to tracking within a bounded
   number of good samples. It must not reach a state where it rejects every
   subsequent measurement forever.
+- **A numerical fault is never silent.** A covariance or state that is not
+  finite, a variance that is not positive, or a measurement update that cannot
+  be evaluated (S not positive, NaN innovation) must be detected, the channel
+  re-acquired and `covResets` incremented; `verticalOk` must drop with a
+  reason in `NavVertFault` (implementation: docs/FUSION.md section 5, "Silent
+  vertical failure").
 
 ---
 

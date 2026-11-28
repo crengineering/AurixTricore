@@ -83,7 +83,8 @@ typedef struct
 
     /* --- counters and status ------------------------------------------ */
     uint32  rejects;      /**< barometer samples rejected by the outlier gate */
-    uint32  resets;       /**< vertical re-acquisitions after a reject run.
+    uint32  resets;       /**< vertical re-acquisitions after a barometer reject
+                           *   run (25 in a row) or an implausible vertical speed.
                            *   Any non-zero value means the filter diverged
                            *   and recovered — worth knowing about            */
     uint32  gnssRejects;  /**< GNSS fixes rejected by the outlier gate        */
@@ -109,7 +110,8 @@ typedef struct
     uint32  gnssDupes;    /**< polls that carried a fix already fused. Expected
                            *   to be small but NON-ZERO: the 10 Hz poll and the
                            *   10 Hz solution are on independent clocks         */
-    uint8   verticalOk;   /**< 1 once the barometer has anchored the channel  */
+    uint8   verticalOk;   /**< 1 = vertical estimate usable (see vertFault);
+                           *   returns to 1 only after 1 s without any reason  */
     uint8   horizontalOk; /**< 1 once the tangent-plane origin is set         */
     uint8   originSet;    /**< 1 once a usable fix defined the origin         */
     uint8   vertFault;    /**< WHY verticalOk is 0 (bit set = reason seen in the

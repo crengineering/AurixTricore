@@ -317,20 +317,70 @@ police manoeuvres.
 a filter thrown far off rejects everything afterwards and never recovers — the
 innovation grows with the diverging state faster than the gate grows with P.
 Observed 2026-08-25: a knock (−8.2 g) left the estimate at 293 m and climbing
-with 4282 consecutive rejections. Two layers now: every rejection inflates P so
-the gate reopens on its own, and after `FUSION_REJECT_MAX` (0.5 s) the channel
-re-acquires from the sensor rather than defending a fiction.
+with 4282 consecutive rejections. After `FUSION_REJECT_MAX` (25 consecutive
+**barometer** rejects, 0.5 s at 50 Hz) the vertical channel re-acquires from the
+sensor rather than defending a fiction. The reject run is the barometer's alone:
+the GNSS-altitude update does not touch it (it used to zero it at every accepted
+fix, so a barometer that was wrong for good never got there). The horizontal
+channels count their GNSS **position** reject run the same way, per channel, and
+keep the older second layer — every rejection inflates their P so the gate
+reopens by itself. The vertical channel does **not**: that doubling is what
+rounded the covariance indefinite in flight 2 (see "Silent vertical failure").
 
 **Covariance corruption.** `P = T·Fᵀ` gathering the wrong columns drove `varD`
 to **−inf**, after which S went negative, the gate stopped meaning anything and
 the estimate free-integrated to +166 m while reporting a 1.8 m/s descent. Now
-guarded: `covResets` in the published block **must stay zero** — any other value
-is a bug, not something to tune.
+guarded: `covResets` in the published block **must stay zero in normal
+operation** — any other value with healthy sensors is a bug, not something to
+tune. It is the count of *numerical faults*: the predict-step health check
+(`fusion_chanHealthy`: all four states and all 16 covariance elements finite,
+all four variances positive — it used to test p00 and p11 only) and a failed
+measurement update (S not positive or a non-finite innovation, which used to
+fall through a branch that fused nothing and counted nothing). Either way the
+whole channel is re-acquired (`[pos,0,0,0]`, prior covariance; vertical from the
+raw barometer, horizontal from the last GNSS fix) and `covResets` goes up.
 
 **NaN killing the escape hatch.** Every comparison against NaN is false, so the
 rejection counter never advanced and re-acquisition never fired: 11255 rejects,
 1 reset, stuck forever. The health check is written as `!(p > 0)` precisely
 because that is *true* for NaN, where `p <= 0` would be false.
+
+**Silent vertical failure (flight 2, 2026-11-28).** With the rotors running near
+the ground the barometer was about +1.75 m off and 0.7 m noisy against a
+filter tuned for 0.0197 m. Rejected samples doubled the whole covariance each
+time; at 44 s it was indefinite, at about 48.6 s something in the
+barometer-bias row was NaN, and from then on every barometer and GNSS-altitude
+update took the "S not positive" branch that fused nothing and counted nothing.
+`velD` ran to +57 m/s and `posD` to +660 m while `resets`, `covResets` and
+`verticalOk` all said everything was fine. Stage 1 of the fix
+(`feature/nav-vertical-faults`, fw 1.19.39): the reject run is the barometer's
+alone; faults return from `fusion_chanUpdate` and are re-acquired and counted;
+the health check sees all of P; the vertical channel updates P in Joseph form
+(`fusion_chanJosephUpdate`, then symmetrised); the x2 inflation is gone for the
+vertical channel and the saturation clamp acts on the largest of all four
+variances; `verticalOk` really drops (below). Stage 2 (rotor-dependent barometer
+noise, GNSS-altitude slew clamp, on-ground interlock, barometer-rate
+observation) is **not** in this change — the 0.7 m barometer noise at the tuned
+2 cm sigma still makes the velocity estimate spike; `velDMax` only catches and
+reports it.
+
+**`verticalOk` and `NavVertFault`.** `verticalOk` (`NavVerticalOk`) is 1 only
+while the vertical estimate is usable: anchored; covariance finite and
+positive; `p00 <= gateMinM²` (the gate floor, `FusGateMinMetres`, squared);
+barometer reject run < 10; `|velD| <= velDMax`; `|accBiasD| <= accBiasDMax`.
+The reasons are published as bits in `vertFault` (`NavVertFault`, `Xcp_Fusion`
+`0xAF`): bit 0 not anchored, 1 covariance not finite or indefinite, 2 position
+variance above the gate, 3 barometer reject run (also set by the 25-reject
+re-acquisition, which wipes its own cause), 4 vertical speed implausible,
+5 accelerometer bias implausible. Re-acquisitions are *events*: bit 1 is set by
+every covariance fault, bit 3 by a reject-run re-acquisition, bit 4 by a
+`velDMax` breach — the bits accumulate over the whole fault episode.
+**Hysteresis:** `verticalOk` returns to 1 only after 1 s without any reason (and
+the bits clear with it), so a consumer does not see it flap at 50 Hz; it also
+means `verticalOk` becomes 1 one second after the first anchoring, not at it.
+`verticalOk == 0` always comes with a non-zero `vertFault`. A `velDMax` breach
+additionally re-acquires the vertical state (counted in `resets`, which now
+means "vertical re-acquisitions: reject run or implausible speed").
 
 **Partial covariance reset.** Re-acquisition that resets only the diagonal
 leaves the off-diagonals holding whatever they diverged to, and the next predict
@@ -700,6 +750,8 @@ Quick health read, in order of what to distrust first:
 | `accMagG` | `0x48` | ≈ 1.0 at rest |
 | `magFieldG` | `0x4C` | constant as the board rotates (after §4) |
 | `baroRejects` | `0x9C` | not climbing |
+| `baroResets` | `0xA0` | 0; each count is a barometer reject-run or `velDMax` re-acquisition |
+| `verticalOk` / `vertFault` | `0xAC` / `0xAF` | 1 / 0; non-zero `vertFault` says why not (bits above) |
 | `velD` | `0x58` | ≈ 0 at rest |
 | `varD` | `0x68` | bounded, ≈ 0.4 m² |
 
@@ -959,6 +1011,12 @@ Renamed from `FusSigmaAccDown`/`FusSigmaAccHoriz` when the process noise was
 reparametrised from a per-tick sigma to a PSD, so a stale saved tuning file
 under the old name fails to find the field instead of writing a value ~32x
 too large.
+
+**`velDMax` (`FusVelDMax`, 5.0 m/s) and `accBiasDMax` (`FusAccBiasDMax`,
+0.5 m/s²)** are the vertical plausibility limits of `verticalOk`; the measured
+on-board down bias before take-off was −0.14 m/s². They live in the two former
+`reserved[]` slots (0x38, 0x3C) of `Xcp_FusionCal`; compiled defaults
+`FCAL_VEL_D_MAX` / `FCAL_ACC_BIAS_D_MAX` in `FusionCal.h`.
 
 **`gnssPosRScale` defaults to 8.0**, not 1.0 — see §7. It is a stopgap with an
 honest justification, not a derived constant: the correct fix is a GNSS

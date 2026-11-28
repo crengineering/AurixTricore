@@ -744,6 +744,13 @@ void test_e_accel_bias_sets_exactly_bit5(void)
     TEST_ASSERT_EQUAL_UINT8(VF_ACC_BIAS, f.vertFault);
 }
 
+void test_e_cal_defaults_are_the_agreed_aircraft_numbers(void)
+{
+    TEST_ASSERT_EQUAL_FLOAT(5.0f, g_fusionCal.velDMax);
+    TEST_ASSERT_EQUAL_FLOAT(0.5f, g_fusionCal.accBiasDMax);
+    TEST_ASSERT_EQUAL_UINT32(0x4C414346u, g_fusionCal.magic);
+}
+
 void test_e_nan_limits_fall_back_to_defaults(void)
 {
     FusionValues f; memset(&f, 0, sizeof f);
@@ -872,6 +879,7 @@ int main(void)
     RUN_TEST(test_e_baro_reject_run_sets_exactly_bit3);
     RUN_TEST(test_e_velocity_breach_reacquires_and_sets_exactly_bit4);
     RUN_TEST(test_e_accel_bias_sets_exactly_bit5);
+    RUN_TEST(test_e_cal_defaults_are_the_agreed_aircraft_numbers);
     RUN_TEST(test_e_nan_limits_fall_back_to_defaults);
     RUN_TEST(test_e_hysteresis_one_second);
     RUN_TEST(test_f_quiet_stationary_unchanged);
