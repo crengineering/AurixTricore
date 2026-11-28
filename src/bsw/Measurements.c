@@ -38,7 +38,7 @@ volatile Xcp_Data g_xcpData;
 #endif
 
 /* The navigation state lives in its own block at the next free 256-byte slot,
- * because Xcp_Data has 8 bytes left before Xcp_Cal and this needs 180. Putting
+ * because Xcp_Data has 4 bytes left before Xcp_Cal and this needs 180. Putting
  * it here rather than growing Xcp_Data means no existing address moves.
  * g_xcpFusion returns here from its own TU, XcpFusionPlace.c (deleted, T4) --
  * that split existed only because a second `__at()` in this file tripped
@@ -122,6 +122,7 @@ void measurementsInit(void)
         g_xcpData.ethBytesPerSec = 0u;
         g_xcpData.ethUtilPmil    = 0u;
         g_xcpData.ethLinkMbits   = 0u;
+        g_xcpData.ethTxDrops     = 0u;
     }
 }
 
@@ -148,6 +149,7 @@ void measurementsSetSystemLoad(void)
     g_xcpData.ethBytesPerSec = EthStats_getBytesPerSec();
     g_xcpData.ethUtilPmil    = EthStats_getUtilPmil();
     g_xcpData.ethLinkMbits   = EthStats_getLinkMbits();
+    g_xcpData.ethTxDrops     = EthStats_getTxDrops();
 }
 
 void measurementsSetBaro(boolean present, float32 pressurePa, float32 temperatureC, float32 altM)
@@ -486,7 +488,10 @@ void measurementsSetFusion(const FusionValues *fusion, const Ahrs_Values *ahrs,
         const float32 vNed[3] = { fusion->velN, fusion->velE, fusion->a_v_d };
         float32 vBody[3];
 
-        Ahrs_nedToBody(vNed, vBody);
+        /* The quaternion of THIS snapshot: the estimator's own one is rewritten
+         * by CPU1 at 1 kHz while this runs on CPU0, and it is not the attitude
+         * published a few lines above. */
+        Ahrs_nedToBody(ahrs->q, vNed, vBody);
 
         g_xcpFusion.v_b_ist[0] = vBody[0];
         g_xcpFusion.v_b_ist[1] = vBody[1];

@@ -509,19 +509,9 @@ static void ahrs_bodyToNed(const float32 v[3], float32 out[3])
 /* Rotate a NED vector into BODY: v_body = transpose(R(q)) * v_ned. */
 static void ahrs_nedToBody(const float32 v[3], float32 out[3])
 {
-    const float32 r00 = 1.0f - (2.0f * ((s_q2 * s_q2) + (s_q3 * s_q3)));
-    const float32 r01 = 2.0f * ((s_q1 * s_q2) - (s_q0 * s_q3));
-    const float32 r02 = 2.0f * ((s_q1 * s_q3) + (s_q0 * s_q2));
-    const float32 r10 = 2.0f * ((s_q1 * s_q2) + (s_q0 * s_q3));
-    const float32 r11 = 1.0f - (2.0f * ((s_q1 * s_q1) + (s_q3 * s_q3)));
-    const float32 r12 = 2.0f * ((s_q2 * s_q3) - (s_q0 * s_q1));
-    const float32 r20 = 2.0f * ((s_q1 * s_q3) - (s_q0 * s_q2));
-    const float32 r21 = 2.0f * ((s_q2 * s_q3) + (s_q0 * s_q1));
-    const float32 r22 = 1.0f - (2.0f * ((s_q1 * s_q1) + (s_q2 * s_q2)));
+    const float32 q[4] = { s_q0, s_q1, s_q2, s_q3 };
 
-    out[0] = (r00 * v[0]) + (r10 * v[1]) + (r20 * v[2]);
-    out[1] = (r01 * v[0]) + (r11 * v[1]) + (r21 * v[2]);
-    out[2] = (r02 * v[0]) + (r12 * v[1]) + (r22 * v[2]);
+    Ahrs_nedToBody(q, v, out);
 }
 
 /* Build the quaternion from Euler angles (3-2-1: yaw, then pitch, then roll). */
@@ -1414,9 +1404,21 @@ void Ahrs_update(Ahrs_Values *out, const float32 acc[3], const float32 gyro[3],
     }
 }
 
-void Ahrs_nedToBody(const float32 vNed[3], float32 vBody[3])
+void Ahrs_nedToBody(const float32 q[4], const float32 vNed[3], float32 vBody[3])
 {
-    ahrs_nedToBody(vNed, vBody);
+    const float32 r00 = 1.0f - (2.0f * ((q[2] * q[2]) + (q[3] * q[3])));
+    const float32 r01 = 2.0f * ((q[1] * q[2]) - (q[0] * q[3]));
+    const float32 r02 = 2.0f * ((q[1] * q[3]) + (q[0] * q[2]));
+    const float32 r10 = 2.0f * ((q[1] * q[2]) + (q[0] * q[3]));
+    const float32 r11 = 1.0f - (2.0f * ((q[1] * q[1]) + (q[3] * q[3])));
+    const float32 r12 = 2.0f * ((q[2] * q[3]) - (q[0] * q[1]));
+    const float32 r20 = 2.0f * ((q[1] * q[3]) - (q[0] * q[2]));
+    const float32 r21 = 2.0f * ((q[2] * q[3]) + (q[0] * q[1]));
+    const float32 r22 = 1.0f - (2.0f * ((q[1] * q[1]) + (q[2] * q[2])));
+
+    vBody[0] = (r00 * vNed[0]) + (r10 * vNed[1]) + (r20 * vNed[2]);
+    vBody[1] = (r01 * vNed[0]) + (r11 * vNed[1]) + (r21 * vNed[2]);
+    vBody[2] = (r02 * vNed[0]) + (r12 * vNed[1]) + (r22 * vNed[2]);
 }
 
 /* CPU0 ONLY (SensorTask_mag). Writes g_magLatch (AhrsLatch.h): payload ->

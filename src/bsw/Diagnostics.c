@@ -21,15 +21,10 @@ volatile Xcp_Cal g_xcpCal;
 #define DIAG_TICK_MS        100u    /* diagnosticsUpdate() call period       */
 #define DIAG_MAX_DEBOUNCE_S 60.0f
 
-/* The PC GUI sends a heartbeat byte every 500 ms over UART. No byte for
- * this many ticks means the UART link (USB cable / GUI) is gone. */
-#define DIAG_UART_TIMEOUT_TICKS 20u     /* 2 s in 100 ms ticks */
-
-/* one debounce counter per status bit (in 100 ms ticks) */
+/* one debounce counter per status bit (in 100 ms ticks). Index 11 is unused
+ * since the UART-link check was removed (fw 1.19.37); the indices of the
+ * other checks stay where they were. */
 static uint16 s_violationTicks[DIAG_NUM_CHECKS];
-
-/* 100 ms ticks since the last UART RX byte (saturating) */
-static uint16 s_uartSilenceTicks;
 
 static void diag_loadDefaults(void)
 {
@@ -93,9 +88,6 @@ void diagnosticsInit(void)
         s_violationTicks[i] = 0u;
     }
 
-    /* start disconnected: the bit appears unless a heartbeat arrives */
-    s_uartSilenceTicks = DIAG_UART_TIMEOUT_TICKS;
-
     g_xcpData.diagStatus = 0u;
 }
 
@@ -142,22 +134,13 @@ boolean diagnosticsUpdate(void)
 {
     uint32  status = 0u;
     float32 tempDelta;
-    boolean uartLost;
     boolean anyFault;
 
-    /* UART link heartbeat: a received 'H' resets the silence counter */
-    if (Uart_heartbeatReceived() != FALSE)
-    {
-        s_uartSilenceTicks = 0u;
-    }
-    else if (s_uartSilenceTicks < 0xFFFFu)
-    {
-        s_uartSilenceTicks++;
-    }
-    else
-    {
-        /* counter saturated */
-    }
+    /* No UART-link fault any more (bit 11, removed in fw 1.19.37): on the
+     * aircraft no UART is connected, so the bit was always set and hid every
+     * other fault behind a permanently lit fault lamp. The receive FIFO is
+     * still emptied here, as it was by the heartbeat check. */
+    Uart_discardRx();
 
     /* self-check: a garbled calibration block falls back to defaults */
     if (g_xcpCal.magic != XCP_CAL_MAGIC)
@@ -193,16 +176,6 @@ boolean diagnosticsUpdate(void)
     status |= diag_debounce(8u,  (boolean)(g_xcpData.vext      < g_xcpCal.vextMin),  DIAG_VEXT_UNDERVOLT);
     status |= diag_debounce(9u,  (boolean)(g_xcpData.vext      > g_xcpCal.vextMax),  DIAG_VEXT_OVERVOLT);
     status |= diag_debounce(10u, (boolean)(tempDelta           > g_xcpCal.tempDeltaMax), DIAG_TEMP_IMPLAUSIBLE);
-
-    if (s_uartSilenceTicks >= DIAG_UART_TIMEOUT_TICKS)
-    {
-        uartLost = TRUE;
-    }
-    else
-    {
-        uartLost = FALSE;
-    }
-    status |= diag_debounce(11u, uartLost, DIAG_UART_DISCONNECTED);
 
     g_xcpData.diagStatus = status;
 

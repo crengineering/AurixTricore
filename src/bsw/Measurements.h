@@ -180,6 +180,8 @@ typedef struct
     uint32  fusionRejects;    /* barometer samples rejected by the gate        */
     uint32  fusionResets;     /* filter re-acquisitions after a reject run     */
 
+    uint32  ethTxDrops;       /* frames dropped: no TX descriptor in time (EthStats.h) */
+
 } Xcp_Data;
 
 /* Defined (with #pragma section) in Measurements.c -- docs/MEMORY_PLACEMENT.md
@@ -195,7 +197,7 @@ extern volatile Xcp_Data g_xcpData;
 /* ---------------------------------------------------------------------------
  * Xcp_Fusion — the full navigation state, in its own block.
  *
- * SEPARATE BLOCK ON PURPOSE. Xcp_Data ends at 0xF8, leaving 8 bytes before
+ * SEPARATE BLOCK ON PURPOSE. Xcp_Data ends at 0xFC, leaving 4 bytes before
  * Xcp_Cal at 0x70030100; the attitude and horizontal outputs do not come close
  * to fitting. Rather than move Xcp_Cal — which would invalidate every A2L
  * entry, the GUI, and the DAQ lists — this takes the next free 256-byte slot

@@ -216,6 +216,13 @@
       "lo": "0",
       "hi": "1000"
     },
+    "ethTxDrops": {
+      "name": "EthTxDrops",
+      "desc": "frames dropped since boot because the Ethernet MAC had no transmit descriptor free in time (bounded wait in the lwIP port). 0 on a healthy link and also when the link is down (the send is then refused before it reaches the driver); counts only while the link is up but the MAC does not release its transmit descriptors",
+      "unit": "-",
+      "lo": "0",
+      "hi": "4294967295"
+    },
     "magPresent": {
       "name": "MagPresent",
       "desc": "1 if the MMC5983MA answered at init, else 0",
@@ -775,10 +782,6 @@
     "DIAG_TEMP_IMPLAUSIBLE": {
       "name": "Diag_TempImplausible",
       "desc": "delta DTS/DTSC above tempDeltaMax"
-    },
-    "DIAG_UART_DISCONNECTED": {
-      "name": "Diag_UartDisconnected",
-      "desc": "no UART heartbeat from PC GUI for > 2 s"
     },
     "DIAG_NVM_FAULT": {
       "name": "Diag_NvmFault",

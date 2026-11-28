@@ -181,8 +181,11 @@ int core0_main(void)
      * fault state for that cycle's diagnostics word. */
     (void)Scheduler_addTask(&g_sched, Task_Nvm,            SCHED_MS(100u));
     (void)Scheduler_addTask(&g_sched, SensorTask_gnss,     SCHED_MS(100u));  /* 10 Hz GNSS */
+    /* Housekeeping_10ms fetches the nav snapshot: before Housekeeping_100ms,
+     * which works on it, and before Task_XcpDaq, which sends it (100 Hz log). */
+    (void)Scheduler_addTask(&g_sched, Housekeeping_10ms,   SCHED_MS(10u));
     (void)Scheduler_addTask(&g_sched, Housekeeping_100ms,  SCHED_MS(100u));
-    (void)Scheduler_addTask(&g_sched, Task_XcpDaq,         SCHED_MS(100u));
+    (void)Scheduler_addTask(&g_sched, Task_XcpDaq,         SCHED_MS(10u));   /* 100 Hz DAQ */
     (void)Scheduler_addTask(&g_sched, Task_Dshot,          SCHED_MS(1u));
 
     /* init persistent memory*/

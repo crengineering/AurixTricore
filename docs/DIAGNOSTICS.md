@@ -30,7 +30,7 @@ Adresse: `Xcp_Data + 0x24` (Basis `0x70030000`, also `0x70030024`).
 | 8 | `0x00000100` | VEXT-Unterspannung (5-V-Boardversorgung) | `vext < vextMin` |
 | 9 | `0x00000200` | VEXT-Überspannung | `vext > vextMax` |
 | 10 | `0x00000400` | Temperatursensoren unplausibel | `|DTS − DTSC| > tempDeltaMax` |
-| 11 | `0x00000800` | UART-Verbindung getrennt (kein Heartbeat, ab v1.4.0) | > 2 s kein RX-Byte |
+| 11 | `0x00000800` | frei — war „UART-Verbindung getrennt“ (v1.4.0 bis v1.19.36), entfernt in v1.19.37 | wird nie gesetzt |
 | 12 | `0x00001000` | NVM-Fehler (ab v1.5.0) — DFLASH-Datensatz beim Boot korrupt oder letztes `SAVE` fehlgeschlagen | wird durch erfolgreiches `SAVE` gelöscht |
 | 13 | `0x00002000` | I2C0 **SCL dauerhaft LOW** (ab v1.13.0) — Kurzschluss nach GND oder Slave hängt in Clock-Stretching | > 0,3 s bei ruhendem Bus |
 | 14 | `0x00004000` | I2C0 **SDA dauerhaft LOW** — Kurzschluss nach GND oder Slave mitten im Byte blockiert | > 0,3 s bei ruhendem Bus |
@@ -60,7 +60,7 @@ verweisen hierher statt eigene Stände zu führen.
 | Ressource | Stand | Konsequenz |
 |---|---|---|
 | `diagStatus` | **VOLL — 32/32 Bits belegt** (0–26 Board+Peripherie, 27–30 GNSS seit der NEO-M9N-Integration, 31 Cal) | Das **nächste** Gerät (Flight-IMU-Slots, 4× ESC-Telemetrie) erzwingt die Migration der gerätespezifischen Fehler in ein Status-Array pro Peripherie (`PeriphDiag_Id`-indiziert); `diagStatus` bleibt dann für Board-Fehler. Ändert `Xcp_Data`, A2L und die `BIT_MASK`-Zeilen der GUI gemeinsam |
-| `Xcp_Data` | letztes Feld endet **`0xF8`** → **8 Bytes frei** vor `Xcp_Cal` @`0x…100` (IMU_INTERRUPT.md §, REFACTORING_PLAN.md §) | praktisch voll — jedes echte Gerät braucht mehr; Erweiterung heißt Block-Umbau per CODEMAP |
+| `Xcp_Data` | letztes Feld endet **`0xFC`** → **4 Bytes frei** vor `Xcp_Cal` @`0x…100` (IMU_INTERRUPT.md §, REFACTORING_PLAN.md §) | praktisch voll — jedes echte Gerät braucht mehr; Erweiterung heißt Block-Umbau per CODEMAP |
 
 *(Der frühere Hinweis an dieser Stelle — „Bits 27–30 sind die letzten vier
 freien" — war seit der GNSS-Integration veraltet; ebenso ist der Kommentar
@@ -127,23 +127,19 @@ Die Zeitgrenzen sind Konstanten in `PeriphDiag.c` und nicht kalibrierbar — der
 64-Byte-Kalibrierblock ist voll (siehe `Nvm.h` für den gleichen Grund beim
 QNH-Parameter).
 
-## UART-Heartbeat (Bit 11)
+## UART-Heartbeat (Bit 11) — entfernt in v1.19.37
 
-Die Firmware kann ein gezogenes USB-Kabel an X109 nicht direkt erkennen —
-der USB-UART-Bridge-Baustein wird aus dem USB-Kabel versorgt. Ohne Kabel
-zieht sein toter TX-Ausgang die RX-Leitung (P14.1) auf Low: ein Dauer-Break,
-das den ASCLIN-Empfänger mit 0x00-Müllframes flutet. Deshalb sendet die
-AurixGUI bei geöffnetem COM-Port alle 500 ms das Heartbeat-Byte **`'H'`
-(0x48)**, und nur dieses Byte zählt als Lebenszeichen (ab v1.4.1 — v1.4.0
-wertete jedes RX-Byte, wodurch das Break-Garbage die Erkennung aushebelte).
+Bis v1.19.36 meldete Bit 11 eine getrennte UART-Verbindung: kam länger als 2 s
+kein Heartbeat-Byte `'H'` von der AurixGUI, wurde das Bit gesetzt. Am Fluggerät
+ist kein UART angeschlossen, das Bit war dort also dauerhaft aktiv, die
+Fehlerlampe leuchtete immer und ein neuer Fehler war nicht mehr zu erkennen.
+Deshalb gibt es die Prüfung seit v1.19.37 nicht mehr; Bit 11 wird nie gesetzt.
 
-Die Firmware leert im 100-ms-Diagnose-Task das RX-FIFO; kommt länger als
-**2 s** kein `'H'`, gilt die UART-Verbindung als getrennt und Bit 11 wird
-(nach `debounceSec`) gesetzt. Jedes empfangene `'H'` löscht das Bit sofort —
-im Terminalprogramm also `H` tippen.
-
-Nach einem Reset startet der Zähler „getrennt“: Ohne GUI ist Bit 11 also
-dauerhaft aktiv. Das ist gewollt — es zeigt, dass niemand am UART lauscht.
+Geblieben ist nur das Leeren des RX-FIFO im 100-ms-Diagnose-Task
+(`Uart_discardRx()`): ohne USB-Kabel zieht der unversorgte USB-UART-Baustein an
+X109 die RX-Leitung (P14.1) auf Low, ein Dauer-Break, das den Empfänger mit
+0x00-Frames flutet. Das Heartbeat-Byte, das eine ältere AurixGUI weiter sendet,
+wird verworfen.
 
 ## Entprellung (Debounce)
 

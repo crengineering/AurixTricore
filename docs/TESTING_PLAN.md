@@ -252,7 +252,7 @@ free.
 
 Then the fakes, about 40 lines total: a definition of `volatile Xcp_Data
 g_xcpData` (this *is* your input lever — the test writes the measurements),
-plus `PeriphDiag_init/update()`, `Nvm_hasFault()`, `Uart_heartbeatReceived()`.
+plus `PeriphDiag_init/update()`, `Nvm_hasFault()`, `Uart_discardRx()`.
 `Measurements.h` includes only `Ifx_Types.h`, so with the stage 1b shim the real
 header works and you need not rebuild the `Xcp_Data` struct.
 

@@ -290,6 +290,43 @@ static void low_level_init(netif_t *netif)
  *       to become availale since the stack doesn't retry to send a packet
  *       dropped because of memory failure (except for the TCP timers).
  */
+/* Frames dropped because no TX descriptor came free within NETIF_TX_WAIT_TRIES
+ * polls. Read by EthStats.c (measurement EthTxDrops). */
+volatile u32_t g_netifTxDrops = 0u;
+
+/* Bounded replacement for IfxGeth_Eth_waitTransmitBuffer(), which polls the
+ * descriptor's OWN bit in a loop with no exit: if the DMA stops handing
+ * descriptors back (link or reference clock gone), that loop never returns
+ * and the calling core -- CPU0, which also sends the DShot frames -- hangs.
+ * One poll is a call into IfxGeth_Eth_getTransmitBuffer() and a volatile read,
+ * about 12 to 20 CPU cycles. 20000 polls are therefore roughly 0,8 to 1,3 ms
+ * at 300 MHz (estimated from the code, not measured): about one DShot period.
+ * A 64-byte XCP frame leaves the wire in well under 0,1 ms even at
+ * 10 Mbit/s, so the bound is not reached on a working link; a full 1514-byte
+ * frame at 10 Mbit/s takes 1,2 ms and could reach it.
+ * A wait that runs out delays Task_Dshot by about one tick. xcpDaqCycle stops
+ * its cycle at the first failed send, so the stream costs at most one such
+ * wait per 10 ms. Other senders (XCP responses, ARP, ICMP, the echo servers)
+ * can each run into it once per frame they send.
+ * With the link DOWN this code is not reached at all: lwIP refuses the send
+ * earlier (no route). It matters when the link is up but the DMA keeps the
+ * descriptors. */
+#define NETIF_TX_WAIT_TRIES   (20000u)
+
+static u8_t *low_level_waitTxBuffer(IfxGeth_Eth *ethernetif)
+{
+    u8_t *tbuf  = NULL;
+    u32_t tries = 0u;
+
+    while ((tbuf == NULL) && (tries < NETIF_TX_WAIT_TRIES))
+    {
+        tbuf = (u8_t *)IfxGeth_Eth_getTransmitBuffer(ethernetif, IfxGeth_TxDmaChannel_0);
+        tries++;
+    }
+
+    return tbuf;
+}
+
 static err_t low_level_output(netif_t *netif, pbuf_t *p)
 {
 	IfxGeth_Eth      *ethernetif = netif->state;
@@ -311,8 +348,19 @@ static err_t low_level_output(netif_t *netif, pbuf_t *p)
     else
     {
         //initiate transfer();
-        u8_t *tbuf = IfxGeth_Eth_waitTransmitBuffer(ethernetif, IfxGeth_TxDmaChannel_0);
+        u8_t *tbuf = low_level_waitTxBuffer(ethernetif);
         u16_t l    = 0;
+
+        if (tbuf == NULL)
+        {
+            /* No descriptor in time: drop this frame instead of waiting on. */
+            g_netifTxDrops++;
+#if ETH_PAD_SIZE
+            pbuf_header(p, ETH_PAD_SIZE); /* reclaim the padding word */
+#endif
+            LINK_STATS_INC(link.drop);
+            return ERR_IF;
+        }
 
         for (q = p; q != NULL; q = q->next)
         {

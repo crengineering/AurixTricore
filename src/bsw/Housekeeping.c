@@ -1,6 +1,6 @@
 /**********************************************************************************************************************
  * \file Housekeeping.c
- * \brief 100 Hz off-chain bookkeeping — see Housekeeping.h.
+ * \brief Off-chain bookkeeping (10 ms measurement publish, 100 ms diagnostics) — see Housekeeping.h.
  *********************************************************************************************************************/
 #include "Housekeeping.h"
 #include "Measurements.h"
@@ -33,7 +33,12 @@ void Housekeeping_init(void)
     s_lastImuLiveness = 0.0f;
 }
 
-void Housekeeping_100ms(void)
+/* 100 Hz: fetch the nav snapshot and publish IMU, attitude and position
+ * into the XCP blocks, so the DAQ list (Task_XcpDaq, also 10 ms, registered
+ * after this task) sends fresh values in every cycle. Nothing else: the
+ * diagnostics stay in Housekeeping_100ms, which works on the snapshot this
+ * function fetched last. */
+void Housekeeping_10ms(void)
 {
     NavState_t candidate;
 
@@ -43,6 +48,24 @@ void Housekeeping_100ms(void)
     }
     /* else: torn read (or, before NavTask's first publish, none yet) --
      * keep s_lastNav exactly as it was; see Housekeeping.h. */
+
+    measurementsSetImu((s_lastNav.imuPresent != 0u) ? TRUE : FALSE,
+                       s_lastNav.imuAcc, s_lastNav.imuGyro, s_lastNav.imuTempC);
+
+    /* imuPresent is uint32 in NavState_t (LMU no-sub-word rule, SharedRam.h)
+     * but boolean in measurementsSetFusion(); compare explicitly rather than
+     * pass the uint32 through an implicit narrowing conversion (MISRA
+     * 10.3/10.8 -- same fix as the coreLoadPmil/coreAlive copy in
+     * Measurements.c). */
+    measurementsSetFusion(&s_lastNav.fusion, &s_lastNav.ahrs,
+                           (s_lastNav.imuPresent != 0u) ? TRUE : FALSE,
+                           s_lastNav.dtS);
+}
+
+void Housekeeping_100ms(void)
+{
+    /* s_lastNav: fetched by Housekeeping_10ms (registered before this task),
+     * so it is at most 10 ms old here. */
 
     /* T12 blocker fix (docs/REFACTORING_PLAN.md 3.7): raw IMU sample and
      * diagnostics, now published from the NavState snapshot instead of
@@ -76,18 +99,8 @@ void Housekeeping_100ms(void)
         livenessDelta     = s_lastNav.imuLiveness - s_lastImuLiveness;
         s_lastImuLiveness = s_lastNav.imuLiveness;
 
-        measurementsSetImu(imuPresentB, imuSample.acc, imuSample.gyro, imuSample.tempC);
         PeriphDiag_report(PERIPH_DIAG_IMU, imuPresentB, imuPlausible, livenessDelta);
     }
-
-    /* imuPresent is uint32 in NavState_t (LMU no-sub-word rule, SharedRam.h)
-     * but boolean in measurementsSetFusion(); compare explicitly rather than
-     * pass the uint32 through an implicit narrowing conversion (MISRA
-     * 10.3/10.8 -- same fix as the coreLoadPmil/coreAlive copy in
-     * Measurements.c). */
-    measurementsSetFusion(&s_lastNav.fusion, &s_lastNav.ahrs,
-                           (s_lastNav.imuPresent != 0u) ? TRUE : FALSE,
-                           s_lastNav.dtS);
 
     measurementsUpdate();
     if (diagnosticsUpdate() != FALSE)
