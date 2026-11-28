@@ -231,6 +231,10 @@
 #define FUSION_VF_VEL           (0x10u)     /* |velD| above FusionCal velDMax       */
 #define FUSION_VF_ACC_BIAS      (0x20u)     /* |accBiasD| above FusionCal accBiasDMax */
 #define FUSION_VF_NO_TICK       (0x40u)     /* no valid IMU tick for FUSION_INVALID_HOLD_S */
+/* Bit 7 is INFORMATION, not a reason: the rotors-on flag as the filter sees it,
+ * set or cleared live every call. It is never part of s_vertReasons, so it can
+ * affect neither verticalOk, the hysteresis nor the accumulate/clear rule. */
+#define FUSION_VF_ROTORS_ON     (0x80u)
 
 /* Settling phase after a vertical re-acquisition [s]. Right after one the state
  * is a guess and the covariance is the uncorrelated prior; the first barometer
@@ -244,6 +248,27 @@
  * applies afterwards. */
 #define FUSION_REACQ_SETTLE_S   (1.0f)
 #define FUSION_P_VEL_REACQ      (0.01f)
+
+/* Velocity prior after a re-acquisition WITH the rotors on [m^2/s^2] =
+ * (1.5 m/s)^2: in flight the aircraft really moves vertically (a normal climb or
+ * descent is 1-2 m/s; velDMax = 5 m/s is the implausibility limit), and the
+ * tight (0.1 m/s) prior needed 8-9 s to find a 1.5-2 m/s climb, overshooting to
+ * 2.2-3 m/s and swinging accBiasD past 0.5 (bit 5 held verticalOk at 0 for
+ * 1.2-3.3 s). It cannot re-open the loop the tight prior was introduced for:
+ * the loop needs a high velocity gain K_vel = p01 / S, and with the rotors on
+ * R = sigmaBaroSpin^2 = 0.36 m^2, so S >= 0.36 and K_vel stays about 0.1 /s per
+ * sample at this prior (it was ~11 /s at R = 4e-4). Proven by the rotors-on loop
+ * tests in test_fusion_faults.c. Rotors off and at start-up the aircraft stands:
+ * the tight FUSION_P_VEL_REACQ applies. */
+#define FUSION_P_VEL_REACQ_FLIGHT (2.25f)
+
+/* A KEPT barometer bias is held to this band [m]. With the GNSS-altitude slew
+ * clamp (1 mm/s) the learned split can only move 3.6 m per hour; its legitimate
+ * sources are weather (0.19 m/min measured) and the rotor-wash offset (up to
+ * ~2 m), so +/-10 m has a factor of 5 margin. A bias outside it is corruption
+ * and is zeroed on re-acquisition. (fusion_boundMeasBias keeps its own, wider
+ * +/-FUSION_MEASB_MAX clamp on the live state.) */
+#define FUSION_MEASB_KEEP_MAX   (10.0f)
 
 /* Cap on the barometer-bias variance after a re-acquisition that KEPT the bias
  * mean [m^2] = (0.3 m)^2. The kept bias is the learned barometer-vs-GNSS split,
@@ -1184,11 +1209,8 @@ static void fusion_reacquireD(float32 z)
     const float32 pbOld = s_chD.p[FS_MEASB][FS_MEASB];
     boolean kept = TRUE;
 
-    /* +/-FUSION_MEASB_MAX (50 m) is the state's own clamp. Kept as the band:
-     * without the GNSS slew clamp the split can legitimately reach ~20 m (the
-     * GNSS-altitude walk seen on 2026-11-28), so anything tighter would throw
-     * away a real, learned value. */
-    if (!((mb > -FUSION_MEASB_MAX) && (mb < FUSION_MEASB_MAX)))
+    /* band: see FUSION_MEASB_KEEP_MAX */
+    if (!((mb > -FUSION_MEASB_KEEP_MAX) && (mb < FUSION_MEASB_KEEP_MAX)))
     {
         mb   = 0.0f;
         kept = FALSE;
@@ -1202,7 +1224,8 @@ static void fusion_reacquireD(float32 z)
         s_chD.p[FS_MEASB][FS_MEASB] = ((pbOld > 0.0f) && (pbOld < FUSION_P_MEASB_KEPT_MAX))
                                     ? pbOld : FUSION_P_MEASB_KEPT_MAX;
     }
-    s_chD.p[FS_VEL][FS_VEL] = FUSION_P_VEL_REACQ;
+    s_chD.p[FS_VEL][FS_VEL] = (s_rotorsOn != FALSE) ? FUSION_P_VEL_REACQ_FLIGHT
+                                                    : FUSION_P_VEL_REACQ;
     s_vertSettleS     = FUSION_REACQ_SETTLE_S;
 }
 
@@ -1762,6 +1785,8 @@ void Fusion_update(FusionValues *fusion, const float32 accNed[3], float32 dt, bo
     s_navState.pNN      = s_chN.p[FS_POS][FS_POS];
 
     s_navState.covResets  = s_covResets;
+    s_navState.vertFault  = (uint8)((s_navState.vertFault & 0x7Fu)
+                          | ((s_rotorsOn != FALSE) ? FUSION_VF_ROTORS_ON : 0u));
 
     *fusion = s_navState;
 }

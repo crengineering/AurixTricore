@@ -450,6 +450,31 @@ off) and the covariance uses the Joseph form with the scaled gain. The barometer
 carries the short term; GNSS only pins the slow drift. The clamp never touches
 the barometer reject run. NOT in this change: on-ground interlock,
 barometer-rate observation.
+Details added in review: (1) after a vertical re-acquisition the velocity prior is
+(0.1 m/s)² with the rotors off (the aircraft stands) but (1.5 m/s)² with the
+rotors on, so a re-acquisition in a 2 m/s climb finds the real rate in about
+2 s without swinging `accBiasD` past its limit; the loop cannot re-open because
+with R = sigmaBaroSpin² the velocity gain stays small (tests with the rotors on).
+Start-up keeps (0.1 m/s)². (2) `NavTask_rotorsOn` ignores rpm words above
+30 000 rpm: the bidir decoder shows a glitch value of 4 285 714 (= 60e6 / 2 µs /
+7 pole pairs) for a couple of samples at spin-up in three of the 2026-11-28
+flights. `ImuFilter` reads the same words and is NOT changed — it sees the same
+glitch. (3) Bit 7 (0x80) of `vertFault` / `NavVertFault` is INFORMATION: the
+rotors-on flag as the filter sees it, live every call; it never enters
+`verticalOk`, the hysteresis or the accumulate/clear rule of bits 0-6. (4) A kept
+barometer bias is held to ±10 m (with the 1 mm/s clamp the split moves at most
+3.6 m per hour; weather 0.19 m/min, rotor offset ≤ 2 m); outside, it is zeroed on
+re-acquisition.
+
+**KNOWN LIMITATION OF STAGE 2 — do not use the estimate for a height hold.**
+With sigmaBaroSpin = 0.6 m the barometer gate is at least 3 m, so the
+1.6-1.9 m barometer offset that appears ON THE GROUND the moment the rotors run
+is ACCEPTED and goes into `posD` (about 1.6-1.9 m "up" while standing),
+`verticalOk` stays 1, and at lift-off the estimate can move the wrong way
+(flight 2: 0.62 m down while the aircraft climbs). There is no on-ground
+interlock; it is deferred because no reliable lift-off cue exists yet. Until it is
+solved the vertical estimate must not be used for a height hold.
+
 Host evidence (`test/test_fusion_liftoff.c`, 8 seeds, the architect's scenario):
 hover std velD 0.021-0.035 m/s, std posD 0.045-0.077 m, lift-off max |velD|
 0.80-0.92 m/s, ground std velD 0.085-0.104 m/s; the bounds that differ from the

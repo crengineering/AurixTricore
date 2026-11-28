@@ -97,16 +97,14 @@
  * sample. */
 #define NAVTASK_GYRO_SLEW_DPS_PER_S   (200000.0f)
 
-/* NaN-safe by construction: written as "is dtS INSIDE the window", not "is
- * dtS outside the window". NaN compares false against every relational
- * operator, so the ORIGINAL Cpu0_Main.c form -- `(dt < lo) || (dt > hi)` to
- * mean "reject" -- let a NaN dt through as "not rejected", i.e. accepted.
- * This form rejects it: both comparisons below are false for NaN, so `valid`
- * never becomes TRUE. Same bug class as the GNSS input check fixed in
- * fusion.c (MISRA 10.3 commit) and the plausibility bands in Bmp581/Mmc5983/
- * Icm42688 -- NaN is a real value here, not an edge case. */
 /* Rotor state for the barometer noise. CPU1 only, written and read here. */
 static NavTask_RotorState s_rotor;
+
+/* Rpm words above this are not rpm: the bidir decoder shows a glitch value of
+ * 4 285 714 (= 60e6 / 2 us / 7 pole pairs) for a couple of samples at spin-up,
+ * which would turn the flag on early. 30 000 rpm is far above anything these
+ * motors reach (max about 7 000). */
+#define NAVTASK_ROTOR_RPM_MAX   (30000u)
 
 boolean NavTask_rotorsOn(const uint32 rpm[4], float32 onRpm, float32 dtS, NavTask_RotorState *st)
 {
@@ -116,7 +114,7 @@ boolean NavTask_rotorsOn(const uint32 rpm[4], float32 onRpm, float32 dtS, NavTas
 
     for (i = 0u; i < 4u; i++)
     {
-        if (rpm[i] > maxRpm)
+        if ((rpm[i] > maxRpm) && (rpm[i] <= NAVTASK_ROTOR_RPM_MAX))
         {
             maxRpm = rpm[i];
         }
@@ -149,6 +147,14 @@ boolean NavTask_rotorsOn(const uint32 rpm[4], float32 onRpm, float32 dtS, NavTas
     return st->on;
 }
 
+/* NaN-safe by construction: written as "is dtS INSIDE the window", not "is
+ * dtS outside the window". NaN compares false against every relational
+ * operator, so the ORIGINAL Cpu0_Main.c form -- `(dt < lo) || (dt > hi)` to
+ * mean "reject" -- let a NaN dt through as "not rejected", i.e. accepted.
+ * This form rejects it: both comparisons below are false for NaN, so `valid`
+ * never becomes TRUE. Same bug class as the GNSS input check fixed in
+ * fusion.c (MISRA 10.3 commit) and the plausibility bands in Bmp581/Mmc5983/
+ * Icm42688 -- NaN is a real value here, not an edge case. */
 static boolean navTask_dtValid(float32 dtS)
 {
     boolean valid = FALSE;

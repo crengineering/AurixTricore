@@ -52,6 +52,7 @@ typedef struct
     float32 climbRate;      /* true altitude rate, positive UP [m/s]        */
     float32 accSigma;       /* accelerometer noise on NED down, 1 sigma [m/s^2]; 0 = none */
     float32 accBias;        /* accelerometer bias on NED down [m/s^2]       */
+    boolean rotors;         /* pass rotorsOn = TRUE to the filter           */
 } Scene;
 
 static uint32  s_tick;
@@ -59,11 +60,14 @@ static float32 s_altTrue;   /* true altitude above the start [m]            */
 static uint32  s_iTow;
 static Rng     s_rng;
 
-static const Scene QUIET = { 0.0f, 0.0197f, 0.5f, 1.5f, TRUE, 0.0f, 0.0f, 0.0f };
+static const Scene QUIET = { 0.0f, 0.0197f, 0.5f, 1.5f, TRUE, 0.0f, 0.0f, 0.0f, FALSE };
 
 /* Flight-like: rotor wash on the barometer (0.7 m), vibration and a bias on the
  * accelerometer (0.6 m/s^2, -0.15 m/s^2). */
-static const Scene NOISY = { 0.0f, 0.7f, 1.0f, 1.5f, TRUE, 0.0f, 0.6f, -0.15f };
+static const Scene NOISY = { 0.0f, 0.7f, 1.0f, 1.5f, TRUE, 0.0f, 0.6f, -0.15f, FALSE };
+
+/* The same with the rotors on: the filter fuses the barometer with sigmaBaroSpin. */
+static const Scene NOISY_SPIN = { 0.0f, 0.7f, 1.0f, 1.5f, TRUE, 0.0f, 0.6f, -0.15f, TRUE };
 
 void setUp(void)
 {
@@ -101,7 +105,7 @@ static void simTick(FusionValues *f, const Scene *sc)
         {
             acc[2] = sc->accBias + (sc->accSigma * rngN(&s_rng));
         }
-        Fusion_update(f, acc, DT, TRUE, FALSE);
+        Fusion_update(f, acc, DT, TRUE, sc->rotors);
     }
     s_altTrue += sc->climbRate * DT;
     s_tick++;
@@ -1107,6 +1111,168 @@ void test_r_anchoring_requires_a_barometer_sample(void)
 }
 
 /* ==========================================================================
+ * F2: with the rotors on a re-acquisition in flight finds the real climb rate
+ * quickly; the loop cure survives with the rotors on
+ * ======================================================================== */
+
+static void climbWithForcedReacquisition(float32 climb)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = NOISY_SPIN;
+    float32 maxBias = 0.0f;
+    float32 firstOk = -1.0f;
+    float32 velErr2s = 99.0f;
+    uint32 i;
+    char msg[240];
+
+    sc.climbRate = climb;
+    simSeconds(&f, &sc, 6.0f);
+    s_chD.x[FS_VEL] = 6.0f;                     /* forces one velDMax re-acquisition */
+    for (i = 0u; i < (5u * TICKS_PER_S); i++)
+    {
+        simTick(&f, &sc);
+        if (fabsf(f.accBiasD) > maxBias) { maxBias = fabsf(f.accBiasD); }
+        if ((f.verticalOk != 0u) && (firstOk < 0.0f)) { firstOk = (float32)i / (float32)TICKS_PER_S; }
+        if (i == ((2u * TICKS_PER_S) - 1u)) { velErr2s = fabsf(f.a_v_d - (-climb)); }
+    }
+    (void)snprintf(msg, sizeof msg,
+        "climb %g m/s, rotors on: velD error at 2 s %g m/s, max|accBiasD| %g, verticalOk first 1 at %g s, resets %u",
+        (double)climb, (double)velErr2s, (double)maxBias, (double)firstOk, (unsigned)f.resets);
+    TEST_ASSERT_TRUE_MESSAGE(velErr2s <= 0.3f, msg);
+    TEST_ASSERT_TRUE_MESSAGE(maxBias < 0.5f, msg);
+    TEST_ASSERT_TRUE_MESSAGE((firstOk >= 0.0f) && (firstOk <= 2.0f), msg);
+}
+
+void test_f2_forced_reacquisition_in_a_1p5_mps_climb_rotors_on(void) { climbWithForcedReacquisition(1.5f); }
+void test_f2_forced_reacquisition_in_a_2_mps_climb_rotors_on(void)   { climbWithForcedReacquisition(2.0f); }
+
+void test_f2_forced_reacquisition_rotors_on_does_not_loop(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = NOISY_SPIN;
+    RunStat st;
+
+    simSeconds(&f, &sc, 5.0f);
+    s_chD.x[FS_VEL] = 6.0f;
+    runNoisy(&f, &sc, 10.0f, 3.0f, &st);
+    assertSettled(&st, 3u, "rotors on: forced re-acquisition", 90u);
+}
+
+void test_f2_filter_started_in_the_air_rotors_on_does_not_loop(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = NOISY_SPIN;
+    RunStat st;
+
+    runNoisy(&f, &sc, 15.0f, 3.0f, &st);
+    assertSettled(&st, 2u, "rotors on: started in the air", 90u);
+}
+
+void test_f2_excursions_rotors_on_do_not_loop(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = NOISY_SPIN;
+    uint32 perCycle[6] = { 0u, 0u, 0u, 0u, 0u, 0u };
+    uint32 i;
+    uint32 last = 0u;
+    sint32 lastTick = -100000;
+    float32 minGap = 1.0e9f;
+    char msg[200];
+
+    simSeconds(&f, &sc, 2.0f);
+    for (i = 0u; i < (30u * TICKS_PER_S); i++)
+    {
+        sc.baroOffset = ((((i / TICKS_PER_S) % 5u) == 4u) ? 6.0f : 0.0f);
+        simTick(&f, &sc);
+        if (f.resets != last)
+        {
+            perCycle[(i / TICKS_PER_S) / 5u]++;
+            if (lastTick > -100000)
+            {
+                const float32 gap = (float32)((sint32)i - lastTick) / (float32)TICKS_PER_S;
+                if (gap < minGap) { minGap = gap; }
+            }
+            lastTick = (sint32)i;
+            last = f.resets;
+        }
+    }
+    (void)snprintf(msg, sizeof msg, "rotors on: resets per cycle %u %u %u %u %u %u, closest %g s",
+        (unsigned)perCycle[0], (unsigned)perCycle[1], (unsigned)perCycle[2],
+        (unsigned)perCycle[3], (unsigned)perCycle[4], (unsigned)perCycle[5], (double)minGap);
+    for (i = 0u; i < 6u; i++) { TEST_ASSERT_TRUE_MESSAGE(perCycle[i] <= 2u, msg); }
+    TEST_ASSERT_TRUE_MESSAGE(minGap >= 0.4f, msg);
+}
+
+/* the velocity prior follows the rotor flag */
+void test_f2_velocity_prior_follows_the_rotor_flag(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+    sc.gnss = FALSE;
+
+    settle(&f, &sc);
+    s_chD.x[FS_VEL] = 6.0f;
+    simTick(&f, &sc);                           /* rotors off */
+    TEST_ASSERT_TRUE(s_chD.p[FS_VEL][FS_VEL] < 0.05f);
+
+    sc.rotors = TRUE;
+    s_chD.x[FS_VEL] = 6.0f;
+    simTick(&f, &sc);                           /* rotors on */
+    TEST_ASSERT_TRUE_MESSAGE(s_chD.p[FS_VEL][FS_VEL] > 1.0f, "no flight prior with the rotors on");
+}
+
+/* ==========================================================================
+ * F7b: bit 7 of vertFault is the rotor flag, information only
+ * ======================================================================== */
+
+void test_f7b_bit7_shows_the_rotor_flag_and_nothing_else(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+
+    settle(&f, &sc);
+    sc.rotors = TRUE;
+    simTick(&f, &sc);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0x80u, f.vertFault, "rotors on: bit 7 only");
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(1u, f.verticalOk, "bit 7 dropped verticalOk");
+
+    /* a real reason: bits 0-6 behave exactly as before, bit 7 rides along */
+    s_chD.x[FS_ACCB] = 0.6f;
+    simTick(&f, &sc);
+    TEST_ASSERT_EQUAL_UINT8(0x20u | 0x80u, f.vertFault);
+    TEST_ASSERT_EQUAL_UINT8(0u, f.verticalOk);
+    s_chD.x[FS_ACCB] = 0.0f;
+    simSeconds(&f, &sc, 0.9f);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0u, f.verticalOk, "hold changed by bit 7");
+    simSeconds(&f, &sc, 0.2f);
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(1u, f.verticalOk, "no return after the hold");
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0x80u, f.vertFault, "reasons did not clear");
+
+    /* live: gone on the next call, also on an invalid tick */
+    Fusion_update(&f, ZERO3, DT, FALSE, FALSE);
+    TEST_ASSERT_EQUAL_UINT8(0u, f.vertFault);
+    TEST_ASSERT_EQUAL_UINT8(1u, f.verticalOk);
+}
+
+/* ==========================================================================
+ * F4 (stage 2): a kept barometer bias is held to +/-10 m
+ * ======================================================================== */
+
+void test_f4_a_bias_beyond_10m_is_not_kept(void)
+{
+    FusionValues f; memset(&f, 0, sizeof f);
+    Scene sc = QUIET;
+
+    sc.gnss = FALSE;
+    settle(&f, &sc);
+    s_chD.x[FS_MEASB] += 20.0f;                 /* inside the state's clamp, outside the keep band */
+    s_chD.x[FS_POS]   -= 20.0f;
+    s_chD.x[FS_VEL] = 6.0f;
+    simTick(&f, &sc);
+    TEST_ASSERT_TRUE_MESSAGE(fabsf(f.baroBias) < 0.5f, "a 20 m bias was kept");
+}
+
+/* ==========================================================================
  * A3: a re-acquisition keeps the learned barometer bias
  * ======================================================================== */
 
@@ -1262,5 +1428,13 @@ int main(void)
     RUN_TEST(test_r_invalid_ticks_drop_vertical_ok_after_0p2s);
     RUN_TEST(test_r_baro_step_released_inside_the_settling_phase_leaves_no_trace);
     RUN_TEST(test_r_anchoring_requires_a_barometer_sample);
+    RUN_TEST(test_f2_forced_reacquisition_in_a_1p5_mps_climb_rotors_on);
+    RUN_TEST(test_f2_forced_reacquisition_in_a_2_mps_climb_rotors_on);
+    RUN_TEST(test_f2_forced_reacquisition_rotors_on_does_not_loop);
+    RUN_TEST(test_f2_filter_started_in_the_air_rotors_on_does_not_loop);
+    RUN_TEST(test_f2_excursions_rotors_on_do_not_loop);
+    RUN_TEST(test_f2_velocity_prior_follows_the_rotor_flag);
+    RUN_TEST(test_f7b_bit7_shows_the_rotor_flag_and_nothing_else);
+    RUN_TEST(test_f4_a_bias_beyond_10m_is_not_kept);
     return UNITY_END();
 }

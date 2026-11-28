@@ -267,9 +267,7 @@ void test_c2_liftoff_is_smooth(void)
         float32 worst = 0.0f;
         uint32 i;
         uint32 k;
-        const float32 ref = meanOf(s_run.posD, 0u, 1u);     /* placeholder, set below */
 
-        (void)ref;
         runS(&o, 0.1f, 0.0f, &s_run);
         for (i = tk(40.0f); i < tk(48.0f); i++)
         {

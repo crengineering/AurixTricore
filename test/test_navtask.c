@@ -742,6 +742,22 @@ void test_rotors_bad_threshold_uses_2000(void)
     }
 }
 
+void test_rotors_ignore_the_bidir_glitch_value(void)
+{
+    NavTask_RotorState st = { 0.0f, FALSE };
+    const uint32 glitch[4] = { 0u, 4285714u, 0u, 0u };       /* 60e6 / 2 us / 7 pole pairs */
+    const uint32 both[4]   = { 3000u, 4285714u, 0u, 0u };
+    const uint32 edge[4]   = { 30000u, 0u, 0u, 0u };
+    const uint32 over[4]   = { 30001u, 0u, 0u, 0u };
+
+    TEST_ASSERT_TRUE_MESSAGE(NavTask_rotorsOn(glitch, 2000.0f, 0.001f, &st) == FALSE, "glitch turned the flag on");
+    TEST_ASSERT_TRUE_MESSAGE(NavTask_rotorsOn(both, 2000.0f, 0.001f, &st) != FALSE, "a real rpm next to a glitch was lost");
+    st.on = FALSE; st.offTimerS = 0.0f;
+    TEST_ASSERT_TRUE(NavTask_rotorsOn(edge, 2000.0f, 0.001f, &st) != FALSE);
+    st.on = FALSE; st.offTimerS = 0.0f;
+    TEST_ASSERT_TRUE(NavTask_rotorsOn(over, 2000.0f, 0.001f, &st) == FALSE);
+}
+
 void test_rotors_zero_dt_does_not_run_the_hold(void)
 {
     NavTask_RotorState st = { 0.0f, FALSE };
@@ -762,6 +778,7 @@ int main(void)
     RUN_TEST(test_rotors_hold_restarts_when_the_rpm_comes_back);
     RUN_TEST(test_rotors_bad_threshold_uses_2000);
     RUN_TEST(test_rotors_zero_dt_does_not_run_the_hold);
+    RUN_TEST(test_rotors_ignore_the_bidir_glitch_value);
     RUN_TEST(test_dt_window_accepts_typical_50hz_period);
     RUN_TEST(test_dt_window_rejects_below_minimum);
     RUN_TEST(test_dt_window_accepts_at_minimum_boundary);

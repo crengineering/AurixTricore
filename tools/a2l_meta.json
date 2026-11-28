@@ -870,9 +870,9 @@
     },
     "vertFault": {
       "name": "NavVertFault",
-      "desc": "WHY NavVerticalOk is 0, as bits seen in the current fault episode (cleared when NavVerticalOk returns to 1): bit0 not anchored, bit1 covariance not finite or indefinite, bit2 position variance above the gate floor squared, bit3 barometer reject run, bit4 vertical speed above FusVelDMax, bit5 accelerometer bias above FusAccBiasDMax, bit6 no valid IMU tick for more than 0.2 s",
+      "desc": "WHY NavVerticalOk is 0, as bits seen in the current fault episode (cleared when NavVerticalOk returns to 1): bit0 not anchored, bit1 covariance not finite or indefinite, bit2 position variance above the gate floor squared, bit3 barometer reject run, bit4 vertical speed above FusVelDMax, bit5 accelerometer bias above FusAccBiasDMax, bit6 no valid IMU tick for more than 0.2 s; bit7 is INFORMATION only: the rotors-on flag as the filter sees it (live, never part of the reasons, never affects NavVerticalOk)",
       "lo": "0",
-      "hi": "127"
+      "hi": "255"
     },
     "tickMs": {
       "name": "NavTickMs",

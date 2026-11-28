@@ -120,7 +120,9 @@ typedef struct
                            *   finite / indefinite, 2 position variance above the
                            *   gate floor squared, 3 barometer reject run, 4 vertical
                            *   speed implausible, 5 accelerometer bias implausible,
-                           *   6 no valid IMU tick for more than 0.2 s */
+                           *   6 no valid IMU tick for more than 0.2 s;
+                           *   7 INFORMATION only: rotors-on flag as the filter
+                           *   sees it (live, never affects verticalOk) */
 } FusionValues;
 
 /** Reset every channel, the covariances, and both position references. */
