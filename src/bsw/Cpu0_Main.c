@@ -5,6 +5,7 @@
 #include "Uart.h"
 #include "scheduler.h"
 #include "led.h"
+#include "logger.h"
 #include "Dshot.h"
 #include "motor.h"
 #include "IfxGeth_Eth.h"
@@ -106,6 +107,7 @@ int core0_main(void)
     /* init UART communication*/
     Uart_init();
     Uart_println("CPU0 started, SW v" SW_VERSION_STRING);
+    log_event( (logger) {CATEGORY_INFO, SEVERITY_NONE, "logger module started v2"} );
 
     /* T9 boot self-check (docs/REFACTORING_PLAN.md §2.4, Risk 2; mechanism
      * updated T3, docs/MEMORY_PLACEMENT.md): confirm the LMU shared block
