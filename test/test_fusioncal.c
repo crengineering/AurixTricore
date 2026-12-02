@@ -107,9 +107,36 @@ void test_defaults_are_sane(void)
     TEST_ASSERT_FLOAT_WITHIN(0.02f, 0.0197f, g_fusionCal.sigmaBaro);
 }
 
+/* Stage 2 appended three words at the END of the block; nothing before them may
+ * have moved (the GUI and every saved tuning file address them by offset). */
+void test_stage2_words_are_appended_and_nothing_moved(void)
+{
+    TEST_ASSERT_EQUAL_UINT32(0x00u, (uint32)offsetof(Xcp_FusionCal, magic));
+    TEST_ASSERT_EQUAL_UINT32(0x34u, (uint32)offsetof(Xcp_FusionCal, sigmaAccRw));
+    TEST_ASSERT_EQUAL_UINT32(0x38u, (uint32)offsetof(Xcp_FusionCal, velDMax));
+    TEST_ASSERT_EQUAL_UINT32(0x5Cu, (uint32)offsetof(Xcp_FusionCal, notchQ));
+    TEST_ASSERT_EQUAL_UINT32(0x64u, (uint32)offsetof(Xcp_FusionCal, accLpfHz));
+    TEST_ASSERT_EQUAL_UINT32(0x68u, (uint32)offsetof(Xcp_FusionCal, sigmaBaroSpin));
+    TEST_ASSERT_EQUAL_UINT32(0x6Cu, (uint32)offsetof(Xcp_FusionCal, gnssAltSlewMps));
+    TEST_ASSERT_EQUAL_UINT32(0x70u, (uint32)offsetof(Xcp_FusionCal, rotorOnRpm));
+    TEST_ASSERT_EQUAL_UINT32(0x74u, (uint32)sizeof(Xcp_FusionCal));
+    TEST_ASSERT_TRUE(sizeof(Xcp_FusionCal) <= XCP_FUSIONCAL_SIZE);
+    TEST_ASSERT_TRUE(XCP_FUSIONCAL_SIZE <= XCP_FUSIONCAL_SLOT);
+}
+
+void test_stage2_defaults(void)
+{
+    FusionCal_init();
+    TEST_ASSERT_EQUAL_FLOAT(0.6f, g_fusionCal.sigmaBaroSpin);
+    TEST_ASSERT_EQUAL_FLOAT(0.001f, g_fusionCal.gnssAltSlewMps);
+    TEST_ASSERT_EQUAL_FLOAT(2000.0f, g_fusionCal.rotorOnRpm);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_stage2_words_are_appended_and_nothing_moved);
+    RUN_TEST(test_stage2_defaults);
     RUN_TEST(test_positive_passes_good_values);
     RUN_TEST(test_positive_rejects_zero_and_negative);
     RUN_TEST(test_positive_rejects_nan);

@@ -868,8 +868,11 @@
     "magic": {
       "skip": true
     },
-    "reserved2": {
-      "skip": true
+    "vertFault": {
+      "name": "NavVertFault",
+      "desc": "WHY NavVerticalOk is 0, as bits seen in the current fault episode (cleared when NavVerticalOk returns to 1): bit0 not anchored, bit1 covariance not finite or indefinite, bit2 position variance above the gate floor squared, bit3 barometer reject run, bit4 vertical speed above FusVelDMax, bit5 accelerometer bias above FusAccBiasDMax, bit6 no valid IMU tick for more than 0.2 s; bit7 is INFORMATION only: the rotors-on flag as the filter sees it (live, never part of the reasons, never affects NavVerticalOk)",
+      "lo": "0",
+      "hi": "255"
     },
     "tickMs": {
       "name": "NavTickMs",
@@ -1117,7 +1120,7 @@
     },
     "verticalOk": {
       "name": "NavVerticalOk",
-      "desc": "1 once the barometer has anchored the vertical channel",
+      "desc": "1 = vertical channel usable: anchored, covariance finite with position variance below the gate floor, barometer reject run < 10, |vertical speed| and |accelerometer bias| plausible; returns to 1 only after 1 s without any reason (also drops after 0.2 s without a valid IMU tick) - the reasons are in NavVertFault",
       "lo": "0",
       "hi": "1"
     },
@@ -1214,8 +1217,19 @@
     "magic": {
       "skip": true
     },
-    "reserved": {
-      "skip": true
+    "velDMax": {
+      "name": "FusVelDMax",
+      "desc": "TUNING - vertical speed limit: above this |velocity down| the vertical state is re-acquired from the barometer and NavVerticalOk drops (NavVertFault bit 4). Accepted 1..50, anything else uses 5",
+      "unit": "m/s",
+      "lo": "1",
+      "hi": "50"
+    },
+    "accBiasDMax": {
+      "name": "FusAccBiasDMax",
+      "desc": "TUNING - limit on the estimated down accelerometer bias: above this |accBias| NavVerticalOk drops (NavVertFault bit 5); the measured on-board value before take-off was -0.14. Accepted 0.1..5, anything else uses 0.5",
+      "unit": "m/s^2",
+      "lo": "0.1",
+      "hi": "5"
     },
     "twoKpAcc": {
       "name": "FusKpAccel",
@@ -1337,6 +1351,27 @@
       "desc": "TUNING - bit 0: 1/rev (unbalance) stages, bit 1: 2/rev (blade pass) stages. 3 = both (default), 0 = raw IMU into the AHRS for the before/after comparison on the frame",
       "lo": "0",
       "hi": "3"
+    },
+    "sigmaBaroSpin": {
+      "name": "FusSigmaBaroSpin",
+      "desc": "TUNING - barometer noise used while the rotors spin (rotor wash, measured 2026-11-28: sd 0.64-0.73 m on the ground, 0.40-0.70 m airborne, 0.05 m in free air); replaces FusSigmaBaro in R. 0.6 default; 0, negative, NaN or infinite use 0.6",
+      "unit": "m",
+      "lo": "0.01",
+      "hi": "5"
+    },
+    "gnssAltSlewMps": {
+      "name": "FusGnssAltSlew",
+      "desc": "TUNING - largest rate at which the GNSS altitude may move the vertical position (SWE1-FW-010); the barometer carries the short term. 0 switches the GNSS-altitude update off; NaN or absurd use 0.001",
+      "unit": "m/s",
+      "lo": "0",
+      "hi": "1"
+    },
+    "rotorOnRpm": {
+      "name": "FusRotorOnRpm",
+      "desc": "TUNING - the rotors count as spinning above this rpm on any motor (selects FusSigmaBaroSpin); they count as stopped again only 3 s after every motor is at or below it. 0, negative, NaN or infinite use 2000",
+      "unit": "rpm",
+      "lo": "100",
+      "hi": "10000"
     },
     "accLpfHz": {
       "name": "AccLpfHz",

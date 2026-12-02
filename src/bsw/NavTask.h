@@ -52,6 +52,28 @@ void NavTask_step(void);
  *  lives (docs/REFACTORING_PLAN.md §4). */
 boolean NavTask_inputValid(float32 dtS, boolean imuPresent, uint8 ahrsState);
 
+/** State of NavTask_rotorsOn (stage 2 of the vertical fix). */
+typedef struct
+{
+    float32 offTimerS;      /**< summed dt with every motor at or below the threshold [s] */
+    boolean on;             /**< the filtered answer                                     */
+} NavTask_RotorState;
+
+/** How long every motor must be at or below the threshold before the rotors
+ *  count as stopped [s]. The rotor wash does not stop with the rpm: the
+ *  barometer stays noisy while the props spin down and the air settles, and a
+ *  flip back to the 2 cm sigma at the first low rpm sample would reject it. */
+#define NAVTASK_ROTOR_OFF_HOLD_S   (3.0f)
+
+/** Are the rotors spinning, for the barometer noise (FusionCal sigmaBaroSpin)?
+ *  TRUE when max(rpm[0..3]) > onRpm, and it stays TRUE until max(rpm) <= onRpm
+ *  has lasted NAVTASK_ROTOR_OFF_HOLD_S of summed \p dtS; a rpm above onRpm
+ *  restarts the hold. onRpm goes through FusionCal_positive (0, negative, NaN,
+ *  infinity -> 2000 rpm). dtS is the elapsed time of a VALID tick, 0 otherwise,
+ *  so a gap in the tick stream neither runs nor restarts the hold.
+ *  \param rpm   mechanical rpm of the four motors (g_dshot_bidir_rpm.rpm) */
+boolean NavTask_rotorsOn(const uint32 rpm[4], float32 onRpm, float32 dtS, NavTask_RotorState *st);
+
 /** What NavTask_classifyDt() found for a measured interval. */
 typedef enum
 {

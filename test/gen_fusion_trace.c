@@ -119,7 +119,7 @@ int main(void)
             if (sscanf(line, "%*s %lf %lf %lf %lf", &an, &ae, &ad, &dt) == 4)
             {
                 const float32 acc[3] = { (float32)an, (float32)ae, (float32)ad };
-                Fusion_update(&f, acc, (float32)dt, (boolean)(cmd[4] == '\0' ? TRUE : FALSE));
+                Fusion_update(&f, acc, (float32)dt, (boolean)(cmd[4] == '\0' ? TRUE : FALSE), FALSE);
                 ++step;
                 row();
             }

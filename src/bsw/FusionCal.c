@@ -83,8 +83,6 @@ volatile Xcp_FusionCal g_fusionCal;
 
 void FusionCal_init(void)
 {
-    uint8 i;
-
     g_fusionCal.twoKpAcc      = FCAL_TWO_KP_ACC;
     g_fusionCal.twoKpMag      = FCAL_TWO_KP_MAG;
     g_fusionCal.twoKi         = FCAL_TWO_KI;
@@ -103,10 +101,8 @@ void FusionCal_init(void)
 
     g_fusionCal.sigmaAccRw    = FCAL_SIGMA_ACC_RW;
 
-    for (i = 0u; i < 2u; i++)
-    {
-        g_fusionCal.reserved[i] = 0.0f;
-    }
+    g_fusionCal.velDMax       = FCAL_VEL_D_MAX;
+    g_fusionCal.accBiasDMax   = FCAL_ACC_BIAS_D_MAX;
 
     g_fusionCal.magOff[0]   = FCAL_MAG_OFF_X;
     g_fusionCal.magOff[1]   = FCAL_MAG_OFF_Y;
@@ -119,6 +115,10 @@ void FusionCal_init(void)
     g_fusionCal.notchQ      = FCAL_NOTCH_Q;
     g_fusionCal.notchEnable = FCAL_NOTCH_ENABLE;
     g_fusionCal.accLpfHz    = FCAL_ACC_LPF_HZ;
+
+    g_fusionCal.sigmaBaroSpin  = FCAL_SIGMA_BARO_SPIN;
+    g_fusionCal.gnssAltSlewMps = FCAL_GNSS_ALT_SLEW;
+    g_fusionCal.rotorOnRpm     = FCAL_ROTOR_ON_RPM;
 
     /* Magic last: a master polling for it sees a fully populated block or none
      * of it, never a half-written one. */
